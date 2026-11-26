@@ -25,6 +25,11 @@ in
 {
   imports = [ ./focusguard.nix ./buddy.nix ./agent-notifications.nix ];
 
+  # Keep the default contexts available alongside the separate staging config.
+  home.sessionVariables.KUBECONFIG =
+    "${config.home.homeDirectory}/.kube/config:"
+    + "${config.home.homeDirectory}/.kube/configs/llm-inference-staging-euc1.yaml";
+
   targets.darwin.defaults."com.apple.menuextra.clock".ShowSeconds = true;
 
   # Enable flakes for this user without touching the system nix.conf.
