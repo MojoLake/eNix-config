@@ -7,11 +7,13 @@ import importlib.util
 import argparse
 import json
 import os
+import subprocess
 import tempfile
+import types
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SCRIPT = Path(__file__).with_name("kindle-mail.py")
@@ -149,6 +151,87 @@ class KindleMailTests(unittest.TestCase):
         with self.assertRaisesRegex(kindle_mail.KindleMailError, "beginning with `re_`"):
             kindle_mail.store_resend_api_key("sender@example.com", "not-a-key")
 
+    def test_macos_credentials_use_native_backend_and_support_rotation(self) -> None:
+        backend = Mock()
+        credentials = {}
+        backend.set_password.side_effect = lambda service, account, value: credentials.update(
+            {(service, account): value}
+        )
+        backend.get_password.side_effect = lambda service, account: credentials.get(
+            (service, account)
+        )
+        native_module = types.SimpleNamespace(Keyring=Mock(return_value=backend))
+        errors_module = types.SimpleNamespace(KeyringError=RuntimeError)
+        with (
+            patch.object(kindle_mail.sys, "platform", "darwin"),
+            patch.dict("sys.modules", {
+                "keyring.backends.macOS": native_module,
+                "keyring.errors": errors_module,
+            }),
+            patch.object(kindle_mail, "secret_tool") as linux_store,
+        ):
+            missing = kindle_mail.setup_status()
+            self.assertFalse(missing["configured"])
+            self.assertIn("API key is missing", missing["problem"])
+            for key in ("re_first", "re_rotated"):
+                kindle_mail.store_resend_api_key("sender@example.com", key)
+                self.assertEqual(kindle_mail.load_resend_api_key("sender@example.com"), key)
+            self.assertTrue(kindle_mail.setup_status()["configured"])
+            linux_store.assert_not_called()
+        self.assertEqual(credentials, {
+            ("kindle-mail-resend", "sender@example.com"): "re_rotated"
+        })
+
+    def test_macos_keychain_failure_is_safe_and_does_not_write_config(self) -> None:
+        backend = Mock()
+        backend.set_password.side_effect = RuntimeError("secret: re_do_not_print")
+        backend.get_password.side_effect = RuntimeError("secret: re_do_not_print")
+        original_config = self.config_path.read_bytes()
+        with (
+            patch.object(kindle_mail.sys, "platform", "darwin"),
+            patch.dict("sys.modules", {
+                "keyring.backends.macOS": types.SimpleNamespace(Keyring=lambda: backend),
+                "keyring.errors": types.SimpleNamespace(KeyringError=RuntimeError),
+            }),
+            patch.object(kindle_mail.getpass, "getpass", return_value="re_do_not_print"),
+        ):
+            status = kindle_mail.setup_status()
+            self.assertFalse(status["configured"])
+            self.assertIn("macOS Keychain", status["problem"])
+            self.assertNotIn("re_do_not_print", json.dumps(status))
+            with self.assertRaisesRegex(kindle_mail.KindleMailError, "macOS Keychain"):
+                kindle_mail.configure_resend(argparse.Namespace(
+                    kindle_email="new@kindle.com", from_email="sender@example.com",
+                    max_bytes=1024 * 1024,
+                ))
+        self.assertEqual(self.config_path.read_bytes(), original_config)
+
+    def test_macos_missing_dependency_has_actionable_error(self) -> None:
+        with (
+            patch.object(kindle_mail.sys, "platform", "darwin"),
+            patch.dict("sys.modules", {"keyring.backends.macOS": None}),
+        ):
+            status = kindle_mail.setup_status()
+        self.assertFalse(status["configured"])
+        self.assertIn("Nix-installed kindle-mail", status["problem"])
+
+    def test_linux_credentials_still_use_secret_service(self) -> None:
+        with (
+            patch.object(kindle_mail.sys, "platform", "linux"),
+            patch.object(kindle_mail, "macos_secret") as mac_store,
+            patch.object(kindle_mail, "secret_tool", return_value=
+                subprocess.CompletedProcess([], 0, "re_linux\n", "")) as linux_store,
+        ):
+            self.assertEqual(kindle_mail.load_resend_api_key("sender@example.com"), "re_linux")
+            linux_store.assert_called_once_with(
+                "lookup", "service", "kindle-mail-resend", "account", "sender@example.com"
+            )
+            linux_store.reset_mock()
+            kindle_mail.store_resend_api_key("sender@example.com", "re_new")
+            self.assertEqual(linux_store.call_args.kwargs["input_value"], "re_new\n")
+            self.assertNotIn("re_new", linux_store.call_args.args)
+            mac_store.assert_not_called()
+
     def test_setup_preserves_kindle_address_and_never_writes_api_key(self) -> None:
         args = argparse.Namespace(
             kindle_email=None,
@@ -158,7 +241,8 @@ class KindleMailTests(unittest.TestCase):
         with (
             patch.object(kindle_mail.getpass, "getpass", return_value="re_secret"),
             patch.object(kindle_mail, "store_resend_api_key") as store,
-            patch.object(kindle_mail, "secret_tool"),
+            patch.object(kindle_mail.sys, "platform", "darwin"),
+            patch.object(kindle_mail, "secret_tool") as linux_store,
         ):
             kindle_mail.configure_resend(args)
         stored = json.loads(self.config_path.read_text(encoding="utf-8"))
@@ -168,6 +252,7 @@ class KindleMailTests(unittest.TestCase):
         self.assertNotIn("api_key", stored)
         self.assertNotIn("re_secret", self.config_path.read_text(encoding="utf-8"))
         store.assert_called_once_with("documents@kindle.example.com", "re_secret")
+        linux_store.assert_not_called()
 
     def test_tool_metadata_marks_only_send_as_write(self) -> None:
         tools = {tool["name"]: tool for tool in kindle_mail.tool_definitions()}

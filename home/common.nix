@@ -3,6 +3,17 @@
 { config, lib, pkgs, unstablePkgs, ... }:
 
 let
+  kindlePython = pkgs.python3.withPackages (ps:
+    lib.optionals pkgs.stdenv.isDarwin [ ps.keyring ]);
+
+  kindleMail = pkgs.writeShellApplication {
+    name = "kindle-mail";
+    runtimeInputs = lib.optionals pkgs.stdenv.isLinux [ pkgs.libsecret ];
+    text = ''
+      exec ${kindlePython}/bin/python3 ${../scripts/kindle-mail.py} "$@"
+    '';
+  };
+
   # Stable Anki needs a QtWebEngine that isn't cached and fails to build on macOS,
   # so the Mac uses unstable. There, anki-mac-helper declares version 26.08 but its
   # metadata says 0.1.1, which fails nixpkgs' metadata check; skip that check.
@@ -119,6 +130,7 @@ in
 
     ankiDesktop
     ankiCard
+    kindleMail
 
     unstablePkgs.spotify-player
 
@@ -197,6 +209,19 @@ in
         base_url = "https://inference.verda.com/v1";
         env_key = "VERDA_INFERENCE_DEEPSEEK_4_1_FLASH_API_KEY";
         wire_api = "responses";
+      };
+      mcp_servers.kindle_mail = {
+        command = "${kindleMail}/bin/kindle-mail";
+        args = [ "mcp" ];
+        enabled = true;
+        required = false;
+        enabled_tools = [
+          "check_kindle_mail_setup"
+          "preview_kindle_delivery"
+          "send_to_kindle"
+        ];
+        default_tools_approval_mode = "writes";
+        tools.send_to_kindle.approval_mode = "prompt";
       };
     };
   };

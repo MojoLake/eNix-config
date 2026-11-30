@@ -57,8 +57,9 @@ Send-to-Kindle address and accept only validated PDF and EPUB files.
 
 - The sender's authoritative machine-readable receipts are stored in
   `~/.local/state/kindle-mail/sent.jsonl`; do not edit them by hand.
-- After a confirmed send, add the work to
-  `/home/mojolake/eVault/AI Playground/Kindle Delivery Log.md`. Record the
+- After a confirmed send, add the work to `~/eVault/AI Playground/Kindle Delivery Log.md`
+  if that vault directory exists. Otherwise use
+  `~/.local/state/kindle-mail/Kindle Delivery Log.md`. Record the
   delivery date, title, authors and source when known, format, size, SHA-256,
   and provider message ID.
 - Do not log failed or uncertain sends. When `alreadySent` is true, backfill a
