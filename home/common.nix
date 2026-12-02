@@ -1,6 +1,6 @@
 # Home Manager config shared by the NixOS laptop and the work MacBook.
 # Platform-specific parts live in ./linux.nix and ./darwin.nix.
-{ config, pkgs, unstablePkgs, ... }:
+{ config, lib, pkgs, unstablePkgs, ... }:
 
 let
   # Stable Anki needs a QtWebEngine that isn't cached and fails to build on macOS,
@@ -162,8 +162,38 @@ in
 
     settings = {
       projects.${config.home.homeDirectory}.trust_level = "trusted";
+      model_providers.verda = {
+        name = "Verda";
+        base_url = "https://inference.verda.com/v1";
+        env_key = "VERDA_INFERENCE_DEEPSEEK_4_1_FLASH_API_KEY";
+        wire_api = "responses";
+      };
     };
   };
+
+  # The wrapper has no package version, so HM otherwise emits legacy YAML.
+  # Merge into writable TOML to preserve settings saved by the Codex UI.
+  home.file.".codex/config.toml".enable = false;
+  home.file.".codex/config.yaml".enable = false;
+  home.activation.codexSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+    let
+      python = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
+      settings = pkgs.writeText "codex-settings.json" (builtins.toJSON config.programs.codex.settings);
+    in ''
+      run ${python}/bin/python3 - ${lib.escapeShellArg config.home.homeDirectory} ${settings} <<'PY'
+      import json
+      import sys
+      from pathlib import Path
+      import tomlkit
+      sys.path.insert(0, "${../scripts/agent-notify}")
+      from configure import merge, write
+      path = Path(sys.argv[1]) / ".codex/config.toml"
+      document = tomlkit.parse(path.read_text()) if path.exists() else tomlkit.document()
+      merge(document, json.loads(Path(sys.argv[2]).read_text()))
+      write(path, tomlkit.dumps(document))
+      PY
+    ''
+  );
 
   # <3 hashimoto
   programs.ghostty = {
@@ -243,10 +273,15 @@ in
       com = "g++ -Wall -fsanitize=address";
       vi = "nvim";
       codex-d = "codex --dangerously-bypass-approvals-and-sandbox";
+      codex-verda = "codex -c model_provider='\"verda\"' -c web_search='\"disabled\"' -m deepseek-4-1-flash-1017";
       nd = "nix develop --command zsh -i";
     };
 
     initContent = ''
+      # Keep API keys outside the repository and the Nix store.
+      if [[ -r "$HOME/.config/verda/env" ]]; then
+        source "$HOME/.config/verda/env"
+      fi
       bindkey -M viins '^L' autosuggest-accept
     '';
   };
