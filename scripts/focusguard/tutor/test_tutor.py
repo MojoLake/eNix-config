@@ -56,9 +56,9 @@ class TutorTests(unittest.TestCase):
         self.assertEqual(state["cursor"], 1)
         self.assertIsNone(state["active"])
         next_session = tutor.new_session(state, self.curriculum)
-        self.assertEqual(next_session["tasks"][0]["concept"], "shape")
+        self.assertEqual(next_session["tasks"][0]["concept"], "batching")
         self.assertEqual([t["kind"] for t in next_session["tasks"]], ["main", "transfer"])
-        self.assertEqual(next_session["lesson"], "shape")
+        self.assertEqual(next_session["lesson"], "batching")
 
     def test_hint_then_correct_is_not_independent(self):
         task = self.state["active"]["tasks"][-1]
@@ -126,7 +126,9 @@ class TutorTests(unittest.TestCase):
         self.run_task(main, ["/skip", "reasoned alternative answer"], [assessment("correct")])
         self.run_task(transfer, ["attempt", "reflection"], [None])
         tutor.finish(self.state, self.store)
-        retry = tutor.new_session(self.state, self.curriculum)
+        # Simulate this topic returning later in the rotation.
+        with patch.object(tutor, "next_lesson", return_value=self.curriculum["lessons"][0]):
+            retry = tutor.new_session(self.state, self.curriculum)
         self.assertEqual([item["kind"] for item in retry["tasks"]], ["transfer"])
 
     def test_skip_after_feedback_or_reveal_preserves_attempts_and_requires_new_answer(self):
@@ -149,7 +151,9 @@ class TutorTests(unittest.TestCase):
             self.run_task(exercise, ["attempt", "reflection"], [None])
         original = self.state["active"]["tasks"][-1]["question"]
         tutor.finish(self.state, self.store)
-        retry = tutor.new_session(self.state, self.curriculum)
+        # Simulate this topic returning later in the rotation.
+        with patch.object(tutor, "next_lesson", return_value=self.curriculum["lessons"][0]):
+            retry = tutor.new_session(self.state, self.curriculum)
         self.assertNotEqual(retry["tasks"][-1]["question"], original)
         before = copy.deepcopy(retry)
         self.assertFalse(tutor.rotate_repeated_questions(self.state, retry, self.curriculum))
@@ -173,23 +177,26 @@ class TutorTests(unittest.TestCase):
         self.run_task(transfer, ["attempt", "reflection"], [None])
         tutor.finish(self.state, self.store)
         self.assertEqual(self.state["cursor"], 0)
-        retry = tutor.new_session(self.state, self.curriculum)
+        # Simulate this topic returning later in the rotation.
+        with patch.object(tutor, "next_lesson", return_value=self.curriculum["lessons"][0]):
+            retry = tutor.new_session(self.state, self.curriculum)
         self.assertEqual([t["kind"] for t in retry["tasks"]], ["transfer"])
         self.assertEqual(retry["skipped_tasks"][0]["kind"], "main")
         self.state["active"] = retry
         self.run_task(retry["tasks"][0], ["correct transfer"], [assessment("correct")])
         tutor.finish(self.state, self.store)
         next_session = tutor.new_session(self.state, self.curriculum)
-        self.assertEqual([t["concept"] for t in next_session["tasks"]], ["shape", "shape"])
+        self.assertEqual([t["concept"] for t in next_session["tasks"]], ["batching", "batching"])
 
-    def test_weak_prerequisite_still_gets_a_probe(self):
+    def test_weak_previous_topic_does_not_follow_into_unrelated_session(self):
         main, transfer = self.state["active"]["tasks"]
         self.run_task(main, ["attempt", "reflection"], [None])
         self.run_task(transfer, ["correct application"], [assessment("correct")])
         tutor.finish(self.state, self.store)
         next_session = tutor.new_session(self.state, self.curriculum)
-        self.assertEqual(next_session["tasks"][0]["kind"], "recall")
-        self.assertEqual(next_session["tasks"][0]["concept"], "reuse")
+        self.assertEqual([t["kind"] for t in next_session["tasks"]], ["main", "transfer"])
+        self.assertEqual(next_session["tasks"][0]["concept"], "batching")
+        self.assertFalse(self.state["concepts"]["reuse"]["explanation_understood"])
 
     def test_old_queued_recall_is_removed_without_touching_evidence(self):
         for task in self.state["active"]["tasks"]:
@@ -202,9 +209,9 @@ class TutorTests(unittest.TestCase):
         self.assertTrue(tutor.skip_redundant_questions(self.state, self.state["active"]))
         self.assertFalse(tutor.skip_redundant_questions(self.state, self.state["active"]))
         self.assertEqual((self.state["concepts"], self.state["recent"]), evidence)
-        self.assertEqual(self.state["active"]["tasks"][0]["concept"], "shape")
+        self.assertEqual(self.state["active"]["tasks"][0]["concept"], "batching")
         self.store.save(self.state)
-        self.assertEqual(self.store.load()["active"]["tasks"][0]["concept"], "shape")
+        self.assertEqual(self.store.load()["active"]["tasks"][0]["concept"], "batching")
 
     def test_migration_keeps_pending_attempts_and_latest_failed_evidence(self):
         exercise = tutor.task(self.curriculum["lessons"][0], "recall")
@@ -351,6 +358,109 @@ class TutorTests(unittest.TestCase):
                 tutor.preflight("youtube", 20)
             self.assertEqual(run.call_count, 1)
             self.assertEqual(run.call_args[0][0][-1], "capabilities")
+
+    def test_rotation_and_arithmetic_limit_across_multiple_cycles_and_outcomes(self):
+        for outcome in ("correct", "incorrect", None):
+            with self.subTest(outcome=outcome):
+                state = {"version": 1, "cursor": 0, "concepts": {}, "recent": [], "active": None}
+                sessions = []
+                for _ in range(120):
+                    state["active"] = tutor.new_session(state, self.curriculum)
+                    session = state["active"]
+                    for exercise in session["tasks"]:
+                        exercise.update(done=True, independent=outcome == "correct", attempts=[{
+                            "answer": "test reasoning", "assessment": assessment(outcome) if outcome else None}])
+                    tutor.finish(state, self.store)
+                    # Check real persistence rather than only the in-memory selector.
+                    state = self.store.load()
+                    sessions.append(session)
+                    self.assertLessEqual(sum(s["kv_arithmetic"] for s in sessions[-5:]), 1)
+                    if len(sessions) > 1:
+                        self.assertNotEqual(session["family"], sessions[-2]["family"])
+                    self.assertFalse(any(t["kind"] == "recall" for t in session["tasks"]))
+                # All topics, including gaps and arithmetic, eventually return.
+                for lesson in self.curriculum["lessons"]:
+                    self.assertGreaterEqual(sum(s["lesson"] == lesson["id"] for s in sessions), 2)
+                if outcome != "correct":
+                    self.assertEqual(state["cursor"], 0)
+                    self.assertTrue(all(c["independent"] == 0 for c in state["concepts"].values()))
+
+    def test_old_arithmetic_history_and_recall_trigger_cooldown(self):
+        # A session's main topic can be non-arithmetic while its old recall wasn't.
+        self.state["recent"] = [{"lesson": "debug", "advanced": False,
+                                 "evidence": [{"concept": "capacity", "kind": "recall", "independent": False}]}]
+        self.state["active"] = None
+        for _ in range(4):
+            session = tutor.new_session(self.state, self.curriculum)
+            self.assertFalse(session["kv_arithmetic"])
+            self.state["active"] = session
+            for exercise in session["tasks"]:
+                exercise.update(done=True, attempts=[{"answer": "reflection", "assessment": None}])
+            tutor.finish(self.state, self.store)
+        self.assertFalse(any(h["kv_arithmetic"] for h in tutor.practice_history(self.state, self.curriculum)[-4:]))
+
+    def test_legacy_concepts_outside_eight_summary_window_are_not_unseen(self):
+        self.state["concepts"]["reuse"] = {"independent": 3, "assisted": 1}
+        self.state["recent"] = [{"lesson": "capacity", "advanced": False, "evidence": []}]
+        self.assertEqual(tutor.next_lesson(self.state, self.curriculum)["id"], "batching")
+        self.state["recent"].append({"lesson": "batching", "advanced": False, "evidence": []})
+        self.assertEqual(tutor.next_lesson(self.state, self.curriculum)["id"], "chunked-prefill")
+
+    def test_upgrade_archives_pending_work_once_without_awarding_credit(self):
+        capacity = next(l for l in self.curriculum["lessons"] if l["id"] == "capacity")
+        old = copy.deepcopy(self.state["active"])
+        old.update(lesson="capacity", title=capacity["title"], curriculum_version=2,
+                   tasks=[tutor.task(capacity, "transfer")])
+        old["tasks"][0]["attempts"] = [{"answer": "my pending answer", "assessment": "pending"}]
+        old["skipped_tasks"] = [{"question": "earlier skipped question"}]
+        self.state["active"] = old
+        before = copy.deepcopy(self.state)
+        self.assertTrue(tutor.prepare_session(self.state, self.store, self.curriculum))
+        saved = self.store.load()
+        archived = json.loads((self.store.directory / "sessions" / (old["id"] + ".json")).read_text())
+        self.assertEqual(archived["tasks"], before["active"]["tasks"])
+        self.assertEqual(archived["skipped_tasks"], old["skipped_tasks"])
+        self.assertIsNone(archived["completed"])
+        self.assertEqual(archived["status"], "deferred")
+        self.assertNotIn("advanced", archived)
+        self.assertIsNone(saved["active"])
+        for key in ("cursor", "concepts", "recent"):
+            self.assertEqual(saved[key], before[key])
+        self.assertFalse(tutor.prepare_session(saved, self.store, self.curriculum))
+        self.assertEqual(tutor.new_session(saved, self.curriculum)["lesson"], "batching")
+
+    def test_new_curriculum_resume_preserves_pending_answer_and_rotation(self):
+        exercise = self.state["active"]["tasks"][0]
+        exercise["attempts"] = [{"answer": "saved reasoning", "assessment": "pending"}]
+        self.store.save(self.state)
+        before = copy.deepcopy(self.state)
+        self.assertFalse(tutor.prepare_session(self.state, self.store, self.curriculum))
+        self.assertEqual(self.state, before)
+        self.assertEqual(self.store.load(), before)
+
+    def test_understood_explanation_survives_history_truncation(self):
+        for exercise in self.state["active"]["tasks"]:
+            self.run_task(exercise, ["reasoned answer"], [assessment("correct")])
+        tutor.finish(self.state, self.store)
+        self.state["recent"] = []
+        with patch.object(tutor, "next_lesson", return_value=self.curriculum["lessons"][0]):
+            revisit = tutor.new_session(self.state, self.curriculum)
+        self.assertEqual([t["kind"] for t in revisit["tasks"]], ["transfer"])
+
+    def test_new_curriculum_metadata_and_numeric_fixtures(self):
+        lessons = self.curriculum["lessons"]
+        self.assertEqual(len(lessons), 18)
+        self.assertGreaterEqual(len({l["family"] for l in lessons}), 7)
+        arithmetic = {l["id"] for l in lessons if l["kv_arithmetic"]}
+        self.assertEqual(arithmetic, {"shape", "bytes", "gqa", "bandwidth", "capacity", "offload"})
+        for lesson in lessons:
+            self.assertTrue(lesson["sources"])
+            self.assertIs(type(lesson["kv_arithmetic"]), bool)
+        self.assertEqual([140 - 120, 160 - 140], [20, 20])
+        self.assertEqual(8 * (10 + 1), 88)
+        self.assertEqual(10 + 8, 18)
+        self.assertEqual(100 * .9, 90)
+        self.assertEqual(140 * .5, 70)
 
     def test_unlock_requires_completed_study_before_privileged_grant(self):
         with patch.object(tutor.sys, "argv", ["tutor.py", "unlock", "youtube", "5"]), \

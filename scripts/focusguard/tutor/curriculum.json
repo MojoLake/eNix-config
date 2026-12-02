@@ -1,10 +1,15 @@
 {
-  "version": 2,
-  "title": "KV cache from first principles",
+  "version": 3,
+  "title": "Inference engineering: varied practice",
   "sources": [
     "https://huggingface.co/docs/transformers/cache_explanation",
     "https://arxiv.org/abs/2305.13245",
-    "https://arxiv.org/abs/2309.06180"
+    "https://arxiv.org/abs/2309.06180",
+    "https://docs.vllm.ai/en/stable/configuration/optimization/",
+    "https://docs.vllm.ai/en/stable/serving/parallelism_scaling/",
+    "https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html",
+    "https://docs.vllm.ai/en/stable/usage/metrics/",
+    "https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/"
   ],
   "lessons": [
     {
@@ -53,6 +58,529 @@
             ],
             "hints": [
               "State the assumptions, then work through one dependency or factor at a time."
+            ]
+          }
+        ]
+      },
+      "family": "kv-cache",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://huggingface.co/docs/transformers/cache_explanation",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180"
+      ]
+    },
+    {
+      "id": "batching",
+      "title": "Let finished requests leave the batch",
+      "family": "batching",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.vllm.ai/en/stable/configuration/optimization/"
+      ],
+      "question": "A toy decode engine has requests A, B and C in one batch. A finishes after the next step; B and C need many more steps. D is waiting, and there is sufficient memory. Explain how iteration-level continuous batching can use the freed slot, compared with waiting for the whole batch to finish.",
+      "reference": "Remove A after its completion and admit D at an iteration boundary when resources permit. D still needs prefill before decode; it cannot simply inherit A's state. Waiting for all requests to finish leaves the slot unused.",
+      "rubric": [
+        "Replaces finished work at an iteration boundary",
+        "Accounts for the new request needing prefill and its own state"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "Read this toy scheduler pseudocode: `while active: decode_step(active); active = remove_finished(active)`; only AFTER the loop does it call `admit(waiting)`. Where would you move admission to avoid waiting for every active request to finish? Name one resource check required before admission.",
+      "transfer_reference": "Consider admission inside the iteration loop after removing finished requests, and also when initially idle. Check memory or token budget before admission; new prompts require scheduled prefill. Keep serving the surviving requests.",
+      "transfer_rubric": [
+        "Moves admission to iteration boundaries including idle startup",
+        "Names a resource check and preserves surviving work"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "Why can batching several one-token decode requests improve total tokens per second even though each request still depends on its own preceding token?",
+            "reference": "Requests are independent of each other and can share a batched model operation. Reusing weights across more token rows can improve efficiency, while each request still advances sequentially. Per-request latency need not improve.",
+            "rubric": [
+              "Distinguishes independence across requests from dependence within one request",
+              "Does not guarantee lower per-request latency"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "A benchmark increases decode batch size and reports more aggregate tokens per second but longer gaps between tokens for each user. Is that contradictory? Explain using one batched decode iteration.",
+            "reference": "No. A larger iteration can emit more total tokens while taking longer to execute. Aggregate throughput can rise while each request waits longer for its next token.",
+            "rubric": [
+              "Distinguishes aggregate tokens per second from per-request token gaps"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "chunked-prefill",
+      "title": "Prevent a long prompt from monopolizing a step",
+      "family": "scheduling",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.vllm.ai/en/stable/configuration/optimization/"
+      ],
+      "question": "Short requests are already decoding when a long prompt arrives. Suppose a scheduler runs the entire long prefill in one non-preemptible engine step. Why might the short requests pause, and how can chunking the prefill help?",
+      "reference": "The long step delays the next decode work. Splitting prefill into bounded chunks lets decode work run between or alongside chunks in scheduled batches. Smaller chunks can reduce decode stalls but add overhead and delay prefill completion.",
+      "rubric": [
+        "Identifies waiting for a long step",
+        "Explains interleaving and a chunk-size tradeoff"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "A toy scheduler has a per-step token budget. It always fills that budget with prompt tokens before considering already-running decode requests. Describe a policy change to protect decode latency, and one fairness concern that change creates.",
+      "transfer_reference": "Reserve budget for active decode requests, then use remaining budget for bounded prefill chunks. Under sustained decode load, prefills could starve; give them a minimum share or age waiting work.",
+      "transfer_rubric": [
+        "Allocates budget to decode and chunks prefill",
+        "Recognizes and addresses potential prefill starvation"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "A team makes prefill chunks extremely small. Decode gaps improve, but prompts take longer to reach their first token. Give a plausible explanation without assuming that more chunks always improve throughput.",
+            "reference": "More chunks allow frequent decode service but introduce scheduling or launch overhead and may make GPU operations less efficient. Prefill progress can also receive less service. Measure both latency distributions and throughput.",
+            "rubric": [
+              "Connects smaller work units to overhead or efficiency",
+              "Distinguishes prefill completion from decode responsiveness"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "Long prompts cause short-request p99 latency spikes. A teammate suggests raising the maximum batch token budget. Why might that make the spikes worse, and what controlled comparison would you run?",
+            "reference": "A larger budget may allow longer engine steps and more interference. Compare bounded chunk budgets on the same arrival and length trace, measuring short-request tail latency and long-prompt completion. A larger budget is not automatically worse; measure it.",
+            "rubric": [
+              "Explains possible longer steps",
+              "Proposes a comparison with fixed workload and relevant metrics"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "tensor-parallel",
+      "title": "Follow a sharded linear layer",
+      "family": "parallelism",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.vllm.ai/en/stable/serving/parallelism_scaling/",
+        "https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html"
+      ],
+      "question": "For a toy linear layer Y = XW, two GPUs each hold different OUTPUT columns of W and both have X. What part of Y does each produce? If the next operation needs all columns, what communication is needed? Ignore bias.",
+      "reference": "Each GPU produces its own output columns. Concatenating the column shards, for example with all-gather, reconstructs the full output. The shards are distinct features, not partial sums of the same features.",
+      "rubric": [
+        "Identifies distinct output-column shards",
+        "Chooses gather/concatenation rather than summing distinct columns"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "Now split the INPUT dimension: W is split into matching row shards W0 and W1, and X into X0 and X1. GPUs compute P0 = X0W0 and P1 = X1W1. How do you recover Y, and why is concatenation wrong?",
+      "transfer_reference": "Y = P0 + P1 because the matrix multiplication sums over the input dimension. These are partial contributions to the same output elements. Sum with a reduction; all-reduce if both GPUs need the complete result.",
+      "transfer_rubric": [
+        "Sums contributions over the split reduction dimension",
+        "Distinguishes reduce from all-reduce according to who needs the result"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "A model fits on one GPU. You shard its layers over two GPUs using tensor parallelism and single-request decode becomes slower. Explain how that can happen despite each GPU doing less arithmetic.",
+            "reference": "Communication and synchronization can outweigh saved compute, especially for small per-step work or slow links. Compare compute time and collective time at the same workload before choosing a parallelism level.",
+            "rubric": [
+              "Connects extra communication to critical-path latency",
+              "Does not assume twice the GPUs halves latency"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "Compare two whole-model replicas with a two-GPU tensor-parallel worker, assuming the model fits on one GPU. Where does a single request run in each setup, and which arrangement naturally serves independent requests separately?",
+            "reference": "With replicas, one request can stay on one GPU and independent requests use different replicas. With tensor parallelism, one request uses both GPUs for sharded layers. Replication scales independent capacity; the faster choice still depends on workload.",
+            "rubric": [
+              "Places one request correctly in each arrangement",
+              "Distinguishes request replication from splitting a layer"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "collectives",
+      "title": "Choose the communication operation",
+      "family": "networking",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html"
+      ],
+      "question": "GPU 0 holds partial sums [1, 2] and GPU 1 holds partial sums [3, 4] for the SAME output positions. Every GPU needs the combined result. What should each receive, and which collective matches that requirement?",
+      "reference": "Each receives [4, 6]. A sum all-reduce combines corresponding elements and distributes the result to every rank. An all-gather would retain the separate arrays instead of summing them.",
+      "rubric": [
+        "Gets the elementwise sum",
+        "Identifies all-reduce and distinguishes all-gather"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "A collective hangs after an early-return optimization. The toy code calls `all_reduce(x)` on rank 0 but returns before that call on rank 1, in the same two-rank communicator. Explain the missing participation and the repair.",
+      "transfer_reference": "The collective requires matching participation from both ranks. Remove the divergent early return or coordinate a common decision so all communicator members execute matching collectives in the same order with compatible buffers.",
+      "transfer_rubric": [
+        "Identifies a missing rank rather than slow arithmetic",
+        "Restores matching collective participation"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "Two GPUs each hold a DIFFERENT half of a vector. Both need the full vector in rank order. Should you sum the halves or gather them? Explain the distinction from partial sums.",
+            "reference": "Use all-gather: the halves represent different positions and must be concatenated. Summing them would combine unrelated elements and lose information.",
+            "rubric": [
+              "Uses all-gather for distinct shards",
+              "Explains why reduction is wrong"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "A toy sum reduction is needed only on rank 0. A programmer uses all-reduce. Is the value on rank 0 wrong? What operation expresses the actual destination requirement more directly?",
+            "reference": "The sum on rank 0 is correct. Reduce to rank 0 expresses the requirement without needing to distribute the answer to every rank. Actual performance depends on implementation and message size.",
+            "rubric": [
+              "Separates correctness from unnecessary distribution",
+              "Selects reduce to the designated root"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "latency",
+      "title": "Locate where a request waits",
+      "family": "measurement",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.vllm.ai/en/stable/usage/metrics/"
+      ],
+      "question": "Define client time to first token as submission-to-first-token receipt. After a load increase, it rises sharply, but gaps between streamed tokens stay similar. Name a plausible cause and a measurement that would distinguish it from slower decode.",
+      "reference": "Queueing or slower prefill can delay the first token while decode remains similar. Compare queue wait, prefill duration and decode token gaps. Client timing can also include transport, so first-token latency alone does not identify a GPU bottleneck.",
+      "rubric": [
+        "Separates waiting/prefill from ongoing decode",
+        "Proposes stage-level measurements without claiming a unique cause"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "A request is submitted at t=0 ms, starts engine work at t=80 ms, and the client receives tokens at t=120, 140 and 160 ms. Compute client time to first token and the two observed token gaps. Can 120 ms all be attributed to prefill?",
+      "transfer_reference": "Client time to first token is 120 ms; both observed gaps are 20 ms. Eighty milliseconds precede engine work, and transport may contribute later, so attributing all 120 ms to prefill is unjustified.",
+      "transfer_rubric": [
+        "Gets 120 ms and two 20 ms gaps",
+        "Distinguishes queueing and transport from prefill"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "Mean request latency stays constant while p99 doubles. Why can users still experience a regression, and what should you inspect before declaring the deployment healthy?",
+            "reference": "A small slow fraction can worsen while the mean hides it. Inspect the tail distribution, workload cohorts, queueing and errors at comparable load; p99 concerns the slow end rather than the typical request.",
+            "rubric": [
+              "Explains a tail regression hidden by the mean",
+              "Suggests investigating cohorts or stage timing"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "Long requests and short requests share one latency histogram. A release changes their relative frequencies. Why is comparing only the aggregate p99 potentially misleading, and how would you improve the comparison?",
+            "reference": "A changed mix can move the aggregate percentile without the same within-group regression. Compare prompt/output-length cohorts and matched arrival workloads, retaining overall latency and error rates too.",
+            "rubric": [
+              "Identifies workload-mix confounding",
+              "Uses comparable cohorts and workloads"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "coalescing",
+      "title": "Read the memory addresses of a warp",
+      "family": "kernels",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/"
+      ],
+      "question": "In a toy kernel, consecutive lanes load consecutive float32 elements with `x[base + lane]`. Another version uses `x[base + lane * 1024]`. Assuming aligned base addresses, why is the first usually friendlier to global-memory transactions?",
+      "reference": "Nearby addresses can be served by fewer memory transactions. Widely strided lane accesses often touch many separate regions, transferring unused data. Coalescing concerns the addresses accessed together by a warp.",
+      "rubric": [
+        "Reasons from adjacent lanes and memory transactions",
+        "Does not equate contiguous per-thread work with coalescing"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "For a row-major matrix, a warp uses `A[lane * stride + fixed_col]`, with stride much larger than the warp. Propose a lane-to-element mapping that improves load coalescing. What must still remain correct after changing it?",
+      "transfer_reference": "Map neighboring lanes to neighboring columns, such as A[fixed_row * stride + lane]. Rework output mapping or tiling so each required element is still processed correctly; changing access order must preserve the computation.",
+      "transfer_rubric": [
+        "Maps lanes to contiguous columns",
+        "Preserves coverage and output semantics"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "Each thread reads many consecutive elements, but neighboring threads start far apart. Does this alone guarantee coalesced loads? Which addresses should you compare?",
+            "reference": "No. Compare addresses issued by neighboring lanes at the same memory instruction. Per-thread locality alone does not establish that the warp accesses nearby addresses together.",
+            "rubric": [
+              "Evaluates addresses across lanes at one instruction"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "A coalescing change reduces transferred memory bytes, but runtime barely changes. Give one plausible explanation and a profiling check.",
+            "reference": "Another cost may dominate, such as compute or synchronization. Check where time is spent and whether memory traffic was on the critical path before expecting the byte reduction to translate into runtime.",
+            "rubric": [
+              "Identifies another bottleneck",
+              "Proposes measuring the actual limiting cost"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "pipeline",
+      "title": "Trace dependencies across pipeline stages",
+      "family": "parallelism",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.vllm.ai/en/stable/serving/parallelism_scaling/"
+      ],
+      "question": "A toy model has two pipeline stages on two GPUs: early layers and late layers. For one microbatch, can the late stage start before the early stage produces its activations? Explain what multiple microbatches change.",
+      "reference": "The late stage needs the early stage's activations for that microbatch. With multiple microbatches, the early stage can work on a later microbatch while the late stage processes an earlier one, subject to resource and scheduling constraints.",
+      "rubric": [
+        "Identifies the inter-stage activation dependency",
+        "Explains overlap across different microbatches"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "In an ideal two-stage pipeline, stage A takes 2 ms and stage B takes 6 ms per microbatch. Ignore transfers and assume many independent microbatches. What limits steady-state completion rate, and would making A twice as fast remove that limit?",
+      "transfer_reference": "B is the bottleneck, so steady-state output is at most one microbatch per 6 ms. Making A take 1 ms does not remove B's limit, though it can change fill latency. Rebalance or speed up B to improve the bound.",
+      "transfer_rubric": [
+        "Distinguishes throughput from pipeline fill latency",
+        "Identifies the slowest stage and effect of speeding the other stage"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "Why can a pipeline with many stages have idle GPUs at startup and shutdown even when all stages are equally fast?",
+            "reference": "Work must fill the pipeline one dependency at a time, then drain after the last input. Early and late stages lack work during parts of these intervals. More available microbatches can amortize those bubbles.",
+            "rubric": [
+              "Explains fill and drain using dependencies"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "A teammate partitions a model into equal numbers of layers per pipeline stage. Is equal layer count enough to guarantee balanced execution time? Name a measurement you would use to revise the split.",
+            "reference": "No. Layers and non-layer work can have different costs and hardware may differ. Measure stage execution and transfer time on representative batches, then rebalance by observed cost rather than layer count alone.",
+            "rubric": [
+              "Distinguishes layer count from actual work",
+              "Measures per-stage costs on representative workloads"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "async-transfer",
+      "title": "A launch is not a completion",
+      "family": "kernels",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/"
+      ],
+      "question": "Toy pseudocode enqueues a host-to-device copy on stream A, then launches a kernel reading that device buffer on independent stream B, with no ordering between them. What race is possible, and how would an event fix it?",
+      "reference": "B can read before A finishes the copy. Record an event after the copy on A and make B wait on it before launching the reader. A host-wide synchronization also orders them but can prevent useful overlap.",
+      "rubric": [
+        "Identifies missing copy-to-reader dependency",
+        "Places event record and wait correctly"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "A toy pipeline queues a copy from a host staging buffer and immediately overwrites that host buffer for the next request while the copy may still be reading it. Explain a safe double-buffering design.",
+      "transfer_reference": "Keep each staging buffer unchanged until its copy completes. Prepare the next request in another buffer while the first is in flight, then reuse a buffer only after its completion event. Two buffers alone do not enforce ownership.",
+      "transfer_rubric": [
+        "Maintains source-buffer lifetime through completion",
+        "Uses completion tracking as well as separate buffers"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "An asynchronous GPU call returns to the CPU quickly. Does that show the GPU work was fast? Explain what duration the CPU call alone measures.",
+            "reference": "It can measure enqueue overhead rather than device execution. Use GPU timing events with completion handling or an appropriately synchronized end-to-end measurement.",
+            "rubric": [
+              "Separates launch overhead from execution time"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "A benchmark starts a CPU timer, launches a GPU kernel, and stops the timer without waiting for completion. What is wrong with interpreting that duration as kernel runtime, and how would you repair the measurement?",
+            "reference": "The timer may stop while the kernel is still running. Use device events around the kernel and wait for the ending event, or synchronize a CPU-timed interval while accounting for other queued work.",
+            "rubric": [
+              "Identifies missing completion",
+              "Describes a timing method that includes execution"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "network-cost",
+      "title": "Separate message latency from bandwidth",
+      "family": "networking",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html"
+      ],
+      "question": "Use this explicitly simplified communication model: transfer time = alpha + bytes/bandwidth, with a fixed startup cost alpha. Why can many tiny messages be slow even when the link has high peak bandwidth?",
+      "reference": "Each message pays startup cost, so tiny payloads can be latency dominated. Peak bandwidth mostly describes large sustained transfers and does not erase per-message overhead.",
+      "rubric": [
+        "Explains startup cost versus payload cost"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "In the same toy model, alpha is 10 microseconds and each small payload needs 1 microsecond of transfer time. Compare 8 serial messages with one packed message carrying all 8 payloads. Ignore packing cost and overlap. Why might the real improvement be smaller?",
+      "transfer_reference": "Separate messages take 8*(10+1)=88 microseconds. One packed message takes 10+8=18 microseconds. Real packing, waiting to accumulate messages or changed overlap can reduce the benefit.",
+      "transfer_rubric": [
+        "Gets 88 and 18 microseconds under stated assumptions",
+        "Names an omitted practical cost"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "A distributed inference benchmark transfers fewer bytes but sends more sequential messages. Can it become slower? Explain using startup cost and dependencies rather than only bandwidth.",
+            "reference": "Yes. More sequential startups and waits can outweigh reduced payload time. Measure message counts, sizes and critical-path waits alongside bandwidth.",
+            "rubric": [
+              "Accounts for sequential startup latency",
+              "Does not predict latency from bytes alone"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "Suppose two independent transfers take 3 ms and 5 ms, and a kernel needs both results. With perfect overlap and no contention, when can it start? What if the second transfer depends on the first?",
+            "reference": "Independent overlapping transfers finish together after max(3,5)=5 ms. If serialized by a dependency, the results take 3+5=8 ms. Real contention may prevent perfect overlap.",
+            "rubric": [
+              "Distinguishes max for perfect overlap from sum for serialization",
+              "Respects the dependency and idealized assumptions"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "goodput",
+      "title": "Count work that meets the contract",
+      "family": "measurement",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://docs.vllm.ai/en/stable/usage/metrics/"
+      ],
+      "question": "For this exercise define goodput as completed requests per second that each meet BOTH a first-token and an inter-token latency target. A configuration increases total requests per second but decreases the fraction meeting both targets. Is higher goodput guaranteed?",
+      "reference": "No. Goodput is total completion rate times the fraction meeting both targets, under the stated definition. The increased rate can be outweighed by more violations. Compare both on a matched workload.",
+      "rubric": [
+        "Uses the fraction meeting both targets",
+        "Does not equate raw throughput with goodput"
+      ],
+      "hints": [
+        "Trace the work and dependencies one step at a time. State any assumptions you need."
+      ],
+      "transfer": "Under that definition, setup A completes 100 requests/s and 90% meet both targets. B completes 140 requests/s and 50% meet both. Which has higher goodput? Name one workload condition you would hold fixed when comparing them.",
+      "transfer_reference": "A has 90 qualifying requests/s; B has 70. Keep prompt/output lengths, arrival pattern or request mix comparable. The supplied fractions describe requests meeting both targets jointly.",
+      "transfer_rubric": [
+        "Gets 90 versus 70 qualifying requests/s",
+        "Names a workload control"
+      ],
+      "alternatives": {
+        "main": [
+          {
+            "question": "A release lowers mean latency but increases timeouts. Why is measuring only successful requests a poor basis for judging the release?",
+            "reference": "Dropped or timed-out slow requests disappear from the success-only latency statistic. Track offered load, errors/timeouts and qualifying completions as well as latency distributions.",
+            "rubric": [
+              "Explains survivorship bias from excluded failures",
+              "Includes failures and offered load in evaluation"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
+            ]
+          }
+        ],
+        "transfer": [
+          {
+            "question": "Two experiments report the same successful requests/s, but one has an ever-growing waiting queue. Why is that not evidence of sustainable capacity? What else would you record?",
+            "reference": "An increasing queue means arrivals exceed departures over that interval and waiting times can keep growing. Record arrival rate, queue trend, timeouts and latency over a sufficiently long run at controlled load.",
+            "rubric": [
+              "Links queue growth to imbalance and future waiting",
+              "Checks steady operation instead of completion rate alone"
+            ],
+            "hints": [
+              "Trace the work and dependencies one step at a time. State any assumptions you need."
             ]
           }
         ]
@@ -107,7 +635,14 @@
             ]
           }
         ]
-      }
+      },
+      "family": "kv-cache",
+      "kv_arithmetic": true,
+      "sources": [
+        "https://huggingface.co/docs/transformers/cache_explanation",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180"
+      ]
     },
     {
       "id": "bytes",
@@ -158,7 +693,14 @@
             ]
           }
         ]
-      }
+      },
+      "family": "kv-cache",
+      "kv_arithmetic": true,
+      "sources": [
+        "https://huggingface.co/docs/transformers/cache_explanation",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180"
+      ]
     },
     {
       "id": "gqa",
@@ -208,7 +750,14 @@
             ]
           }
         ]
-      }
+      },
+      "family": "kv-cache",
+      "kv_arithmetic": true,
+      "sources": [
+        "https://huggingface.co/docs/transformers/cache_explanation",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180"
+      ]
     },
     {
       "id": "bandwidth",
@@ -260,7 +809,14 @@
             ]
           }
         ]
-      }
+      },
+      "family": "kv-cache",
+      "kv_arithmetic": true,
+      "sources": [
+        "https://huggingface.co/docs/transformers/cache_explanation",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180"
+      ]
     },
     {
       "id": "capacity",
@@ -311,7 +867,14 @@
             ]
           }
         ]
-      }
+      },
+      "family": "kv-cache",
+      "kv_arithmetic": true,
+      "sources": [
+        "https://huggingface.co/docs/transformers/cache_explanation",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180"
+      ]
     },
     {
       "id": "offload",
@@ -363,7 +926,14 @@
             ]
           }
         ]
-      }
+      },
+      "family": "kv-cache",
+      "kv_arithmetic": true,
+      "sources": [
+        "https://huggingface.co/docs/transformers/cache_explanation",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180"
+      ]
     },
     {
       "id": "debug",
@@ -415,7 +985,14 @@
             ]
           }
         ]
-      }
+      },
+      "family": "kv-cache",
+      "kv_arithmetic": false,
+      "sources": [
+        "https://huggingface.co/docs/transformers/cache_explanation",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180"
+      ]
     }
   ]
 }

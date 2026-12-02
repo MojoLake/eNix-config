@@ -10,22 +10,30 @@ The interface is a terminal command.
 
 - YouTube, LinkedIn, and X (including the configured mobile/alternate hostnames).
 - Unblocking one service requires a completed interactive tutoring session and a
-  reason. Sessions usually take 5–10 minutes, with 1–3 problems and at most two
+  reason. Sessions usually take 5–10 minutes, with 1–2 problems and at most two
   evaluated attempts per problem. There is no perfect-score requirement or timer
   that forces you to wait.
-- Eight connected lessons cover KV-cache reuse, shapes, byte counts, GQA,
-  bandwidth, capacity, offloading and debugging. Each session includes a new
-  application problem. A preceding-topic probe is included only when its latest
-  explanation did not demonstrate understanding. Retrying a lesson skips its explanation if
-  you already demonstrated understanding, focusing on the remaining gap.
-  Retries rotate to an alternate problem when available. Every explanation and
-  application has an alternate question with its own reference and rubric.
-  Queued redundant questions in older saved sessions are skipped on resume;
-  attempted questions and all previous evidence are retained.
+- Eighteen lessons cover batching, scheduling, tensor/pipeline parallelism,
+  collectives, network costs, kernel memory access, asynchronous transfers,
+  latency/goodput measurement and KV cache. Exercises mix explanations, short toy
+  code-reading/debugging scenarios and occasional arithmetic. Every explanation
+  and application has an alternate question with its own reference and rubric.
+- Completed sessions rotate to the least recently practiced eligible topic,
+  preferring a different topic family. This also applies after unsuccessful
+  answers and offline self-checks: gaps return later instead of forcing an
+  immediate retry. KV arithmetic is allowed in at most one of any five new
+  sessions; the four most recent sessions, including legacy arithmetic recall,
+  determine its cooldown. `/skip` alternatives stay within the same lesson's
+  classification. Unrelated prerequisite probes are no longer added.
+- Previously understood explanations are skipped when a topic returns; an
+  application is still required. On the first study session after upgrading from
+  the KV-only curriculum, pending old work is archived as deferred, with all
+  answers retained and no completion credit. New-curriculum sessions resume
+  normally. Existing understanding evidence and counters are preserved.
 - Online feedback evaluates your reasoning before giving a small hint. After two
   unsuccessful attempts, a reference explanation and your own reflection finish
-  the problem. An application answer that demonstrates understanding advances the
-  curriculum, including after clarification or a hint. Minor omissions and an
+  the problem. An application answer can demonstrate understanding even after
+  clarification or a hint. Topic rotation does not depend on that assessment. Minor omissions and an
   obvious unfinished arithmetic step do not require ritual restatement; substantive
   conceptual gaps still get feedback. Independent and assisted evidence remain distinct.
   Feedback also answers questions embedded in your response and can refer to
@@ -36,8 +44,8 @@ The interface is a terminal command.
   provisional exercise evidence, not a claim of perfect understanding.
 - Offline mode asks you to attempt the same problems before showing references
   for self-check. Network, authentication, timeout or invalid-response errors fall
-  back to this mode without losing the answer. Offline sessions do not advance
-  the curriculum automatically.
+  back to this mode without losing the answer. Offline completion rotates topics
+  but never awards understanding or independent-answer credit.
 - The legacy typing challenge remains available. Thirty passages cover KV cache, cache offloading, GPU
   performance, scheduling, parallelism and networks, and measurement and operations.
 - Legacy passages are shuffled without repeats until the set is complete. Each passage
@@ -126,9 +134,15 @@ sent through your Codex account. `--offline` makes no model calls.
 
 `~/learning/learner/mastery.md` remains the source of truth; this prototype does
 not edit it or invent implementation/application mastery from a chat answer.
-Session JSON provides evidence for a future learning-session review. Anki remains
-the only spaced-review scheduler; the prerequisite probe is curriculum continuity.
-After the eight lessons, the curriculum cycles for further practice.
+Session JSON provides evidence for a future learning-session review. Topics return
+for further practice; the rotation is separate from evidence of understanding.
+Anki remains the spaced-review scheduler.
+
+For tutor-only changes, rebuild/activate Home Manager to update the command's
+bundled Python source and curriculum. No privileged `focusguard install` or daemon
+restart is needed. Until activation, the installed command still uses the previous
+Nix store copy. The checkout command below uses the new tutor immediately and
+shares the normal saved progress.
 
 To try the tutor directly from the checkout before installing the updated wrapper:
 
@@ -275,3 +289,7 @@ exhausted alternatives, preservation of skipped attempts, retry rotation,
 bounded retries, offline and malformed-response fallback, interrupted evaluation
 and resumption, concurrent sessions, corruption preservation, numeric examples,
 and rejecting invalid sites/durations or an old installation before starting study.
+Rotation tests simulate multiple complete cycles with correct, incorrect and
+offline answers, checking topic coverage and the rolling arithmetic limit. Upgrade
+tests verify deferred transcripts, retained pending answers, unchanged evidence
+and stable resumption under the new curriculum.

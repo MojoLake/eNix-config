@@ -160,20 +160,75 @@ def task(lesson, kind):
 
 
 def new_session(state, curriculum):
-    lessons = curriculum["lessons"]
-    lesson = lessons[state["cursor"] % len(lessons)]
-    tasks = []
-    if state["cursor"] > 0:
-        # Prerequisite probe, not a second spaced-review scheduler (Anki owns that).
-        previous = lessons[(state["cursor"] - 1) % len(lessons)]
-        tasks.append(task(previous, "recall"))
-    tasks.extend([task(lesson, "main"), task(lesson, "transfer")])
+    lesson = next_lesson(state, curriculum)
+    # Topics are self-contained. Pulling in the previous lesson's recall could
+    # reintroduce arithmetic during its cooldown or repeat an unrelated topic.
+    tasks = [task(lesson, "main"), task(lesson, "transfer")]
     session = {"id": str(uuid.uuid4()), "started": now(), "completed": None,
                "lesson": lesson["id"], "title": lesson["title"], "tasks": tasks,
-               "sources": curriculum["sources"], "curriculum_version": curriculum["version"]}
+               "sources": lesson.get("sources", curriculum["sources"]),
+               "curriculum_version": curriculum["version"],
+               "family": lesson["family"], "kv_arithmetic": lesson["kv_arithmetic"]}
     skip_redundant_questions(state, session)
     rotate_repeated_questions(state, session, curriculum)
     return session
+
+
+def practice_history(state, curriculum):
+    """Include old evidence in the cooldown; never infer mastery from visits."""
+    lessons = {item["id"]: item for item in curriculum["lessons"]}
+    history = []
+    for session in state.get("practice_history", state["recent"]):
+        lesson = lessons.get(session["lesson"], {})
+        arithmetic = any(lessons.get(e["concept"], {}).get("kv_arithmetic", False)
+                         for e in session.get("evidence", []))
+        history.append({"lesson": session["lesson"],
+                        "family": session.get("family", lesson.get("family")),
+                        "kv_arithmetic": session.get("kv_arithmetic",
+                                                     lesson.get("kv_arithmetic", False) or arithmetic)})
+    # Older versions kept only eight summaries. A concept with recorded answers
+    # was practiced before that window; don't mistake it for an unseen topic.
+    seen = {item["lesson"] for item in history}
+    older = [{"lesson": concept, "family": lessons[concept]["family"],
+              "kv_arithmetic": lessons[concept]["kv_arithmetic"]}
+             for concept in state.get("concepts", {}) if concept in lessons and concept not in seen]
+    return older + history
+
+
+def next_lesson(state, curriculum):
+    history = practice_history(state, curriculum)
+    cooldown = any(item["kv_arithmetic"] for item in history[-4:])
+    eligible = [lesson for lesson in curriculum["lessons"]
+                if not (cooldown and lesson["kv_arithmetic"])]
+    if history:
+        # Also vary the topic family, not just the numerical parameters.
+        varied = [lesson for lesson in eligible if lesson["family"] != history[-1]["family"]]
+        eligible = varied or eligible
+    if not eligible:
+        raise ValueError("Curriculum needs a non-arithmetic lesson for topic rotation")
+    last_seen = {item["lesson"]: i for i, item in enumerate(history)}
+    return min(eligible, key=lambda lesson: last_seen.get(lesson["id"], -1))
+
+
+def prepare_session(state, store, curriculum):
+    """Archive an old curriculum's pending work once, without granting credit."""
+    session = state["active"]
+    if session and session.get("curriculum_version", 1) < 3:
+        deferred = {**session, "status": "deferred", "deferred_at": now(),
+                    "defer_reason": "Switched from the KV-only curriculum to varied practice."}
+        store.archive(deferred)
+        history = practice_history(state, curriculum)
+        # Count this exposure conservatively, including any old recall question.
+        ids = {item["concept"] for item in session["tasks"]}
+        lesson = next(item for item in curriculum["lessons"] if item["id"] == session["lesson"])
+        history.append({"lesson": session["lesson"], "family": lesson["family"],
+                        "kv_arithmetic": any(item["kv_arithmetic"] for item in curriculum["lessons"]
+                                             if item["id"] in ids)})
+        state["practice_history"] = history[-64:]
+        state["active"] = None
+        store.save(state)
+        return True
+    return False
 
 
 def question_options(exercise, curriculum):
@@ -241,16 +296,14 @@ def previously_understood(state, exercise):
             if (evidence["concept"] == exercise["concept"]
                     and evidence["kind"] in ("main", "recall")):
                 return evidence.get("understood", evidence["independent"])
-    return False
+    return state["concepts"].get(exercise["concept"], {}).get("explanation_understood", False)
 
 
 def skip_redundant_questions(state, session):
     """Also repairs queued questions in old sessions, without discarding attempts."""
-    retrying = (bool(state["recent"]) and state["recent"][-1]["lesson"] == session["lesson"]
-                and not state["recent"][-1]["advanced"])
     kept = []
     for exercise in session["tasks"]:
-        redundant = (exercise["kind"] == "recall" or (exercise["kind"] == "main" and retrying))
+        redundant = exercise["kind"] in ("recall", "main")
         if untouched(exercise) and redundant and previously_understood(state, exercise):
             session.setdefault("skipped_tasks", []).append({
                 **exercise, "skip_reason": "Understanding already demonstrated in a completed session."})
@@ -463,13 +516,17 @@ def finish(state, store):
     session = state["active"]
     if not all(item["done"] for item in session["tasks"]):
         raise ValueError("Session is incomplete")
+    curriculum = json.loads((HERE / "curriculum.json").read_text())
+    history = practice_history(state, curriculum)
     session["completed"] = now()
     for item in session["tasks"]:
         concept = state["concepts"].setdefault(item["concept"], {"independent": 0, "assisted": 0})
         concept["independent" if item["independent"] else "assisted"] += 1
         concept["last_session"] = session["id"]
-    # Demonstrated understanding advances practice even after clarification.
-    # Independence remains separate; skips and offline reflections cannot advance.
+        if item["kind"] in ("main", "recall"):
+            concept["explanation_understood"] = understood(item)
+    # Retain the legacy assessed-progress counter, separate from topic rotation.
+    # Skips and offline reflections cannot earn assessed-understanding credit.
     advance = understood(session["tasks"][-1])
     if advance:
         state["cursor"] += 1
@@ -482,8 +539,10 @@ def finish(state, store):
                              "misconceptions": [a["assessment"]["misconception"] for a in item["attempts"]
                                                  if isinstance(a["assessment"], dict) and a["assessment"]["misconception"]]}
                             for item in session["tasks"]]}
+    history.extend(practice_history({"recent": [summary]}, curriculum))
+    state["practice_history"] = history[-64:]
     path = store.archive(session)
-    state["recent"] = (state["recent"] + [summary])[-8:]
+    state["recent"] = (state["recent"] + [summary])[-64:]
     state["active"] = None
     store.save(state)
     return session, path
@@ -492,6 +551,8 @@ def finish(state, store):
 def study(store, offline=False):
     curriculum = json.loads((HERE / "curriculum.json").read_text())
     state = store.load()
+    if prepare_session(state, store, curriculum):
+        say("Your pending KV lesson was deferred for topic variety. Its full transcript is preserved; no completion or understanding credit was added.")
     resuming = state["active"] is not None
     if not resuming:
         state["active"] = new_session(state, curriculum)
@@ -506,13 +567,13 @@ def study(store, offline=False):
     say(("Resuming: " if resuming else "FocusGuard tutor: ") + session["title"])
     lesson_number = next((i + 1 for i, lesson in enumerate(curriculum["lessons"])
                           if lesson["id"] == session["lesson"]), "?")
-    say(f"Lesson {lesson_number}/{len(curriculum['lessons'])} · {sum(not t['done'] for t in session['tasks'])} questions remaining")
+    say(f"Topic {lesson_number}/{len(curriculum['lessons'])} · {sum(not t['done'] for t in session['tasks'])} questions remaining")
     say("One question at a time; usually 5–10 minutes. /hint · /explain · /skip · /offline · /quit")
     say("/skip replaces the current question; it gives no completion credit. Alternatives are limited per session.")
-    say("Progress saves after every answer. Two attempts per question, then a correction and your explanation. Demonstrated understanding advances the lesson, including after clarification; a perfect response is not required.")
+    say("Progress saves after every answer. Two attempts per question, then a correction and your explanation. Completing practice rotates topics; understanding is recorded separately. Gaps return on a later rotation.")
     evaluator = Evaluator(offline)
     if evaluator.offline:
-        say("Offline self-check: no LLM grading and no inferred advancement.")
+        say("Offline self-check: topics still rotate, but no understanding credit is inferred.")
     else:
         say("Online: using your signed-in Codex account. Sends this exercise, your answers, recent evidence and a small learner-profile excerpt. Local transcripts are private to your user account.")
     for exercise in session["tasks"]:
@@ -521,9 +582,7 @@ def study(store, offline=False):
     completed, path = finish(state, store)
     independent = sum(item["independent"] for item in completed["tasks"])
     say(f"\nSession complete. {independent}/{len(completed['tasks'])} questions answered independently.")
-    next_lesson = curriculum["lessons"][state["cursor"] % len(curriculum["lessons"])]
-    say("Next lesson: " + next_lesson["title"] if completed["advanced"] else
-        "Next session uses another practice problem for the remaining gap when available. Explanations where you demonstrated understanding will be skipped. Offline self-check does not automatically advance lessons.")
+    say("Next topic: " + next_lesson(state, curriculum)["title"])
     say("Sources:\n" + "\n".join(completed["sources"]))
     say("Saved: " + str(path))
 
@@ -563,7 +622,7 @@ def main():
         if args.command == "progress":
             state = store.load()
             curriculum = json.loads((HERE / "curriculum.json").read_text())
-            say("Next topic: " + curriculum["lessons"][state["cursor"] % len(curriculum["lessons"])]["title"])
+            say("Next topic: " + next_lesson(state, curriculum)["title"])
             say("Resumable session: " + (state["active"]["title"] if state["active"] else "none"))
             for concept, evidence in state["concepts"].items():
                 say(f"{concept}: {evidence['independent']} independent answers; {evidence['assisted']} assisted/self-check")
