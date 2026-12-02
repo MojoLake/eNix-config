@@ -132,6 +132,36 @@ in
   # Codex reads ~/.agents/skills and Claude Code reads ~/.claude/skills;
   # both get the same skills from the repo.
   home.file = {
+    # Pi resolves the environment variable at runtime; no secret enters the store.
+    ".pi/agent/models.json".text = builtins.toJSON {
+      providers.verda = {
+        name = "Verda";
+        baseUrl = "https://inference.verda.com/v1";
+        api = "openai-completions";
+        apiKey = "$VERDA_INFERENCE_DEEPSEEK_4_1_FLASH_API_KEY";
+        authHeader = true;
+        models = [ {
+          id = "deepseek-4-1-flash-1017";
+          name = "DeepSeek V4.1 Flash (Verda)";
+          reasoning = true;
+          input = [ "text" "image" ];
+          contextWindow = 1048576;
+          thinkingLevelMap = {
+            off = "none";
+            minimal = null;
+            low = "low";
+            medium = null;
+            high = "high";
+            xhigh = "max";
+          };
+          compat = {
+            supportsDeveloperRole = false;
+            supportsReasoningEffort = true;
+            thinkingFormat = "openai";
+          };
+        } ];
+      };
+    };
     ".agents/skills/anki-cards".source = ../skills/anki-cards;
     ".agents/skills/paper-to-kindle".source = ../skills/paper-to-kindle;
     ".claude/skills/anki-cards".source = ../skills/anki-cards;
@@ -274,6 +304,7 @@ in
       vi = "nvim";
       codex-d = "codex --dangerously-bypass-approvals-and-sandbox";
       codex-verda = "codex -c model_provider='\"verda\"' -c web_search='\"disabled\"' -m deepseek-4-1-flash-1017";
+      pi-verda = "pi --provider verda --model deepseek-4-1-flash-1017";
       nd = "nix develop --command zsh -i";
     };
 
