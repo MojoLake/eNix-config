@@ -88,8 +88,8 @@ in
       compat.supportsDeveloperRole = false;
       models = [
         {
-          id = "kimi-k3";
-          name = "Kimi K3 (Verda)";
+          id = "kimi-k3-1-pro";
+          name = "Kimi K3.1 Pro (Verda)";
           # Returns reasoning_content alongside the answer.
           reasoning = true;
           input = [ "text" ];
