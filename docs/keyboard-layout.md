@@ -116,6 +116,13 @@ applications and Ctrl+Shift shortcuts in Ghostty. `Mod+T/W` currently inject
 Ctrl+T/W unconditionally. Review those terminal cases instead of copying them
 blindly. Preserve real Ctrl+C for interrupting terminal programs.
 
+Because physical APP emits logical Alt, a stray Alt press also reaches Firefox,
+where Alt is the menu bar access key on Linux. That reveals the menu bar (page
+content jumps down) and focuses the menus, which then swallow the injected
+Ctrl shortcuts. `home/linux.nix` writes `ui.key.menuAccessKeyFocuses = false`
+to the Firefox profile's `user.js` so Alt no longer does this; keep that file in
+sync if the Firefox profile directory is ever recreated.
+
 ## Work for the NixOS agent
 
 1. Confirm physical key positions and emitted modifiers with keyd/niri tools.
