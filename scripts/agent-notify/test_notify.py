@@ -32,6 +32,11 @@ class NotificationsTest(unittest.TestCase):
         self.addCleanup(environment.stop)
         notify.os.environ.pop("T3CODE_THREAD_ID", None)
 
+    def test_t3_desktop_uses_outermost_electron_ancestor(self):
+        result = type("Result", (), {"stdout": "10 20 /bin/codex\n20 30 /Applications/Electron.app/Contents/MacOS/Electron\n30 1 /Applications/Electron.app/Contents/MacOS/Electron\n"})()
+        with patch.object(notify.os, "getppid", return_value=10), patch.object(notify.subprocess, "run", return_value=result):
+            self.assertEqual(notify.t3_desktop_pid(), 30)
+
     def test_t3_completion_without_tool_environment(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(notify.os.environ, {"T3CODE_HOME": temporary}):
             directory = Path(temporary) / "userdata"

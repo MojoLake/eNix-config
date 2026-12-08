@@ -91,7 +91,7 @@ local function findTarget(payload)
     if payload.t3 then
         local url = payload.t3.url
         if type(url) == "string" and url:match("^t3code://threads/[a-fA-F0-9%-]+/[a-fA-F0-9%-]+$") then
-            return { kind = "t3", url = url }
+            return { kind = "t3", url = url, desktopPID = payload.t3.desktopPID }
         end
         return nil
     end
@@ -151,8 +151,14 @@ function M.open(id)
         end
     elseif target and target.kind == "t3" then
         local task = hs.task.new("/usr/bin/open", function(code)
-            if code == 0 then remove(id); save()
-            else hs.alert.show("Could not open the T3 Code chat") end
+            -- Electron's URL handler can navigate without bringing its window
+            -- forward on macOS. Activate the actual owning desktop explicitly.
+            local app = target.desktopPID and hs.application.applicationForPID(target.desktopPID)
+            if code == 0 and app and app:activate(true) then
+                remove(id); save()
+            else
+                hs.alert.show("Could not focus T3 Code; notification kept")
+            end
         end, { target.url })
         M.openTask = task
         if task and task:start() then return end

@@ -13,7 +13,11 @@ local function window(id, title, pid, bundle)
         focus = function(self) focused = id; return self end,
     }
 end
+local activationOK, activatedPID = true, nil
 local fake = {
+    application = { applicationForPID = function(pid)
+        return { activate = function() activatedPID = pid; return activationOK end }
+    end },
     settings = { get = function() return saved end, set = function(_, v) saved = v end },
     timer = { secondsSinceEpoch = function() return now end },
     json = { decode = function() return payload end },
@@ -124,12 +128,18 @@ assert(saved.pending[b] and #alerts == 2)
 -- T3 wins over terminal captures and provider links, including after reload.
 for _, agent in ipairs({ "codex", "claude" }) do
     send(a, { agent = agent, terminal = ghostty, threadID = "abc-123",
-        t3 = { url = "t3code://threads/def-456/abc-789" } })
+        t3 = { url = "t3code://threads/def-456/abc-789", desktopPID = 42 } })
     bridge = loadBridge()
     bridge.openLatest()
     assert(opened[#opened][1] == "t3code://threads/def-456/abc-789")
-    assert(not saved.pending[a])
+    assert(not saved.pending[a] and activatedPID == 42)
 end
+activationOK = false
+send(a, { t3 = { url = "t3code://threads/def-456/abc-789", desktopPID = 42 } })
+bridge.openLatest()
+assert(saved.pending[a], "failed focus must retain notification")
+bridge.dismissLatest()
+activationOK = true
 -- Missing/invalid T3 links must never route to the provider app.
 for _, t3 in ipairs({ {}, { url = "t3code://threads/invalid/path?inject" } }) do
     local count = #opened

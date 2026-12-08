@@ -132,6 +132,28 @@ def terminal_context():
     return None
 
 
+def t3_desktop_pid():
+    """Find the desktop owning this provider, including Electron's server child."""
+    result = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,comm="],
+                            capture_output=True, text=True, timeout=2, check=True)
+    processes = {}
+    for line in result.stdout.splitlines():
+        fields = line.strip().split(None, 2)
+        if len(fields) == 3:
+            processes[int(fields[0])] = (int(fields[1]), fields[2])
+    pid, desktop = os.getppid(), None
+    for _ in range(40):
+        if pid not in processes:
+            break
+        parent, command = processes[pid]
+        if ".app/Contents/MacOS/" in command and Path(command).name in ("Electron", "T3 Code", "T3 Code (Beta)"):
+            desktop = pid
+        if parent == pid:
+            break
+        pid = parent
+    return desktop
+
+
 def t3_context(agent=None, event=None):
     """T3 passes its own thread ID to providers, distinct from their session IDs."""
     directory = Path(os.environ.get("T3CODE_HOME") or HOME / ".t3")
@@ -170,6 +192,9 @@ def t3_context(agent=None, event=None):
 
 def payload(agent, event):
     session = event.get("thread-id") or event.get("session_id") or event.get("cwd") or "manual"
+    t3 = t3_context(agent, event)
+    if t3:
+        t3["desktopPID"] = t3_desktop_pid()
     return {
         "id": hashlib.sha256(f"{agent}:{session}".encode()).hexdigest()[:32],
         "agent": agent,
@@ -177,7 +202,7 @@ def payload(agent, event):
         "sessionTitle": session_title(agent, event),
         "threadID": event.get("thread-id") if agent == "codex" else None,
         "terminal": terminal_context(),
-        "t3": t3_context(agent, event),
+        "t3": t3,
     }
 
 
