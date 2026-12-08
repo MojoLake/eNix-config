@@ -16,6 +16,10 @@ struct Tests {
     }
 
     static func main() throws {
+        if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--bridge" {
+            try browserBridge(path: CommandLine.arguments[2])
+            return
+        }
         let passages = try JSONDecoder().decode([Passage].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
         try check(passages.count == 30 && Set(passages.map(\.topic)).count == 6, "30 passages across six topics")
         let policy = Policy(sites: ["youtube": ["youtube.com", "www.youtube.com"], "x": ["x.com"]],
@@ -115,7 +119,17 @@ struct Tests {
         let restarted = Runtime(directory: temp.path, hostsPath: runtime.hostsPath, flushDNS: false)
         try restarted.tick(now: 110)
         try check(!String(contentsOfFile: runtime.hostsPath, encoding: .utf8).contains("youtube.com"), "restart retains valid exception")
+        let browserPath = runtime.path("browser-state.json")
+        let browser = try JSONDecoder().decode(BrowserState.self, from: Data(contentsOf: URL(fileURLWithPath: browserPath)))
+        try check(browser.expires["youtube"] == 160 && browser.generatedAt == 110 && browser.enabled,
+                  "browser deadline survives service restart without extending grant")
+        let attributes = try FileManager.default.attributesOfItem(atPath: browserPath)
+        try check((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o644, "browser status readable by Chrome")
+        let keys = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: browserPath))) as! [String: Any]
+        try check(Set(keys.keys) == ["version", "enabled", "generatedAt", "sites", "expires"], "browser status contains no reasons or learning records")
         try restarted.tick(now: 161)
+        let expired = try JSONDecoder().decode(BrowserState.self, from: Data(contentsOf: URL(fileURLWithPath: browserPath)))
+        try check(expired.expires.isEmpty, "expired browser grant removed")
         try check(String(contentsOfFile: runtime.hostsPath, encoding: .utf8) == blocked, "restart expires exception")
         try runtime.write(Data("broken state".utf8), to: runtime.path("state.json"))
         try runtime.write(Data(original.utf8), to: runtime.hostsPath, mode: 0o644)
@@ -124,6 +138,9 @@ struct Tests {
         try runtime.audit(site: "youtube", reason: "A lecture\nwith a newline", minutes: 20)
         let log = try Data(contentsOf: URL(fileURLWithPath: runtime.path("requests.jsonl")))
         try check((try JSONSerialization.jsonObject(with: log) as? [String: Any])?["minutes"] as? Int == 20, "valid audit JSON")
+        try runtime.apply(policy: policy, state: state, enabled: false, now: 162)
+        let disabled = try JSONDecoder().decode(BrowserState.self, from: Data(contentsOf: URL(fileURLWithPath: browserPath)))
+        try check(!disabled.enabled, "uninstall tells Chrome to stop blocking")
         try FileManager.default.removeItem(atPath: runtime.hostsPath)
         try FileManager.default.createSymbolicLink(atPath: runtime.hostsPath, withDestinationPath: runtime.path("policy.json"))
         try rejects("hosts symlink") { try runtime.tick(now: 163) }

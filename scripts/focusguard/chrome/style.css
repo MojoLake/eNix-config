@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #101b20; color: #e6eeed; }
+body { margin: 0; }
+main { max-width: 560px; margin: 16vh auto; padding: 32px; }
+.eyebrow { color: #88c7b0; font-size: 12px; letter-spacing: .18em; font-weight: 650; }
+h1 { font-size: 48px; letter-spacing: -.04em; font-weight: 550; margin: 24px 0; }
+p, li { color: #bbc9c9; line-height: 1.65; }
+code { color: #e6eeed; }
+button { background: #a6e2c7; color: #12281f; border: 0; border-radius: 8px; padding: 14px 20px; font: inherit; cursor: pointer; }
+button:hover { background: #c4f4df; }
+button:focus-visible { outline: 3px solid white; outline-offset: 4px; }
+.popup { width: 300px; padding: 24px; }
+.popup h1 { font-size: 26px; margin: 18px 0; }
+.popup ul { list-style: none; padding: 0; }

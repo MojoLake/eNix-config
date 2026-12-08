@@ -40,6 +40,7 @@ func install(policyPath: String) throws {
     let wasLoaded = try serviceLoaded()
     let targets: [(String, mode_t)] = [
         (runtime.path("focusguard"), 0o755), (runtime.path("policy.json"), 0o644),
+        (runtime.path("browser-state.json"), 0o644),
         (runtime.path("state.json"), 0o600), (plistPath, 0o644), (runtime.hostsPath, hostsMode)
     ]
     // Snapshot before changing anything. Errors during activation restore these
@@ -121,6 +122,10 @@ func main() throws {
         return
     }
     if command == "capabilities" { print("tutor-v1"); return }
+    if command == "browser-bridge" {
+        try browserBridge(path: runtime.path("browser-state.json"))
+        return
+    }
     guard geteuid() == 0 else { throw GuardError("Administrator access required. Use the focusguard wrapper or sudo.") }
     switch command {
     case "install":

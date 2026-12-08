@@ -21,7 +21,7 @@ in
   home.packages = [ (pkgs.writeShellScriptBin "focusguard" ''
     set -eu
     if [ "''${1:-}" = install ]; then
-      exec /bin/bash ${source}/install.sh ${source} ${policy}
+      exec /bin/bash ${source}/install.sh ${source} ${policy} ${pkgs.python3}/bin/python3
     fi
     case "''${1:-}" in
       learn|progress|unlock)

@@ -2,7 +2,8 @@
 
 A small native macOS website blocker. Policy lives in `home/focusguard.nix`;
 the installed root service maintains `/etc/hosts`. No Rosetta, account, cloud,
-browser extension, or subscription is needed for blocking or offline learning.
+browser extension, or subscription is needed for hostname blocking or offline learning.
+An optional local Chrome extension also removes already-loaded content when a break ends.
 Online tutoring uses your signed-in Codex CLI account and its usage allowance.
 The interface is a terminal command.
 
@@ -73,6 +74,8 @@ tracked, the usual `home-manager switch --flake .#eliassimojoki` works too.
 `focusguard install` compiles the Swift source using Apple's command-line tools
 (`xcrun swiftc`), signs the executable locally, and requests `sudo` to install it.
 This builds natively for the current Mac; the compiler itself is not pinned by Nix.
+It also prepares the Chrome extension for the current user and registers its
+read-only native messaging bridge system-wide. See Chrome setup below to load it once.
 Home Manager installs the command and references the policy/source, but **does not
 activate or update the privileged service automatically**. After changing policy,
 rebuild Home Manager and run `focusguard install` again. Reinstallation closes
@@ -218,6 +221,85 @@ Files under `/Library/Application Support/FocusGuard/`:
 - `requests.jsonl`: reasons and durations (root-only).
 - `hosts.before-install`: initial backup (root-only).
 - `service.log`: daemon errors.
+- `browser-state.json`: public, root-owned block status and deadlines, refreshed
+  every two seconds after successful hosts enforcement. Contains no reasons,
+  tutoring history, or browsing URLs.
+
+## Chrome setup
+
+After running the updated `focusguard install`, open `chrome://extensions`, enable
+**Developer mode**, choose **Load unpacked**, and select:
+
+```text
+~/Library/Application Support/FocusGuard/ChromeExtension
+```
+
+In Chrome's folder picker, press Cmd-Shift-G to paste this path. Pin FocusGuard if
+you want quick access to the connection status and remaining break time. Load it
+in each Chrome profile you use; enable **Allow in Incognito** if you use incognito.
+After updating the extension files, click **Reload** on its extensions-page card.
+Keep the extension directory in place. Its bundled public key gives it a stable ID.
+
+If the service installed but Chrome setup failed, repair just the connection with:
+
+```sh
+bash ~/eNix-config/scripts/focusguard/install-browser.sh
+```
+
+This requests administrator authentication only to install the root-owned bridge
+and registration; it does not rebuild or restart the service or close active breaks.
+Chrome's documented system-wide registration location is
+`/Library/Google/Chrome/NativeMessagingHosts/local.focusguard.browser.json`.
+The bridge is `/Library/Application Support/FocusGuard/chrome-bridge` and runs as
+the Chrome user. Setup does not access Chrome's profile folder, which macOS App
+Data Protection can deny even when ordinary filesystem permissions allow access.
+
+To install an implementation directly from this checkout while retaining the
+currently installed policy (without activating other Home Manager changes):
+
+```sh
+bash ~/eNix-config/scripts/focusguard/install.sh \
+  ~/eNix-config/scripts/focusguard \
+  '/Library/Application Support/FocusGuard/policy.json'
+```
+
+This still requests administrator authentication and closes existing exceptions.
+Until Home Manager is rebuilt, its `focusguard install` wrapper points to the older
+source; use the checkout command above for reinstalls in the meantime.
+
+The extension connects through Chrome native messaging to an unprivileged process
+that reads only `browser-state.json`. It cannot unlock sites or read private logs.
+Host permissions are limited to the configured domains; it does not request the
+global `tabs` permission, send URLs to FocusGuard, or contact a server.
+
+When a break expires, matching tabs navigate to a local “Time’s up” page. Their
+original URL is retained in that tab's fragment, allowing an explicit return after
+another unlock. The page's loaded state, scrolling position, and unsaved writing
+are not retained. Other tabs remain untouched. Existing-page sweeps and content
+scripts cover cached pages, Back/Forward, and service-worker responses; network
+redirect rules also catch new navigations. Chrome scheduling means this is a
+roughly one-second cutoff while awake, not a hard real-time guarantee.
+
+Native-host disconnection blocks immediately; a missing, invalid, mismatched-policy,
+or more than six-second-old daemon status also blocks. An exclamation-mark badge
+indicates that FocusGuard is disconnected. This can briefly close an otherwise
+valid break during service/browser startup or a stall. Sleep counts toward the
+deadline, and pages are checked again on wake/activity. If site policy changes,
+rerun the installer and reload the extension so its permissions match the policy.
+
+Validation after installation: confirm the popup says connected, unlock X, open
+two X tabs plus an unrelated tab, and let the break expire. Both X tabs should
+show the blocked page; the unrelated tab should remain unchanged. Check Back,
+reopening X, `focusguard lock x`, restarting Chrome, and sleeping past expiry.
+Automated tests simulate browser events and clocks; this live Chrome check is
+still required to verify installed browser behavior.
+
+`focusguard uninstall` publishes a disabled status so the extension removes its
+rules. To remove the extension itself, use **Remove** in `chrome://extensions`;
+its files can then be removed from `~/Library/Application Support/FocusGuard/`.
+The root-owned registration at
+`/Library/Google/Chrome/NativeMessagingHosts/local.focusguard.browser.json` and bridge
+at `/Library/Application Support/FocusGuard/chrome-bridge` can be removed with sudo.
 
 ## Limits
 
@@ -225,8 +307,9 @@ This enforces hostname mappings, not a firewall. Existing browser connections,
 cached results, proxies, or applications that bypass the system resolver may
 continue accessing a site. Subdomains must be listed explicitly; hosts files do
 not support wildcards. It cannot allow one YouTube lecture while blocking the feed.
-Restart your browser when checking block/unblock behavior. This version has no
-menu-bar UI or browser integration.
+The optional Chrome extension addresses already-loaded browser content; other
+browsers and native applications still have these limitations. Without the extension,
+restart your browser when checking block/unblock behavior. There is no menu-bar UI.
 
 Administrator access can disable the service, change policy, or uninstall it.
 The internal `unlock-tutored` administrator command trusts the local wrapper's
@@ -283,6 +366,10 @@ passage, narrow-terminal wrapping, and terminal restoration. A production binary
 for native architecture.
 Privileged launchd installation and browser behavior require a separate live check
 after installation; automated tests do not claim to cover them.
+Browser tests require Node.js. They cover permissions/registration, native-message
+framing and pipe closure, public status privacy, exact domain matching, expiry,
+manual lock, disconnection, stale state, simulated sleep/wake, reopen events, and
+uninstall. No real Chrome profile is changed by the tests.
 Tutor tests additionally cover progression, independent versus hinted answers,
 advancement after clarification, replacement questions without completion credit,
 exhausted alternatives, preservation of skipped attempts, retry rotation,

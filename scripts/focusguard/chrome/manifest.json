@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "FocusGuard",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "description": "Ends FocusGuard breaks by replacing blocked tabs when time is up.",
+  "permissions": ["nativeMessaging", "alarms", "declarativeNetRequestWithHostAccess"],
+  "background": {"service_worker": "background.js", "type": "module"},
+  "action": {"default_title": "FocusGuard", "default_popup": "status.html"},
+  "web_accessible_resources": [{"resources": ["blocked.html"], "matches": ["<all_urls>"]}]
+}
