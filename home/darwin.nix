@@ -38,6 +38,8 @@ in
   '';
 
   home.packages = [
+    unstablePkgs.t3code
+
     # Stable ols pulls in an LLVM 18 that isn't cached and fails to build on macOS.
     unstablePkgs.ols
 
