@@ -26,6 +26,29 @@ notify = load("notify")
 
 
 class NotificationsTest(unittest.TestCase):
+    def setUp(self):
+        environment = patch.dict(notify.os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        notify.os.environ.pop("T3CODE_THREAD_ID", None)
+
+    def test_t3_link_uses_t3_thread_and_environment(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(notify.os.environ, {
+            "T3CODE_HOME": temporary, "T3CODE_THREAD_ID": "abc-123",
+        }), patch.object(notify, "terminal_context", return_value=None):
+            directory = Path(temporary) / "userdata"
+            directory.mkdir()
+            (directory / "environment-id").write_text("def-456\n")
+            for agent in ("codex", "claude"):
+                data = notify.payload(agent, {"thread-id": "provider-id"})
+                self.assertEqual(data["t3"]["url"], "t3code://threads/def-456/abc-123")
+            (directory / "environment-id").unlink()
+            self.assertEqual(notify.t3_context(), {"threadID": "abc-123"})
+            (directory / "environment-id").write_text("invalid/path")
+            self.assertNotIn("url", notify.t3_context())
+        notify.os.environ.pop("T3CODE_THREAD_ID", None)
+        self.assertIsNone(notify.t3_context())
+
     def test_desktop_wrapper_cannot_forward_back_to_our_hook(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)

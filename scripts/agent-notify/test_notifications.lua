@@ -121,6 +121,24 @@ send(b, { agent = "codex", terminal = ghostty, sessionTitle = "Respond to greeti
 bridge.openLatest()
 assert(saved.pending[b] and #alerts == 2)
 
+-- T3 wins over terminal captures and provider links, including after reload.
+for _, agent in ipairs({ "codex", "claude" }) do
+    send(a, { agent = agent, terminal = ghostty, threadID = "abc-123",
+        t3 = { url = "t3code://threads/def-456/abc-789" } })
+    bridge = loadBridge()
+    bridge.openLatest()
+    assert(opened[#opened][1] == "t3code://threads/def-456/abc-789")
+    assert(not saved.pending[a])
+end
+-- Missing/invalid T3 links must never route to the provider app.
+for _, t3 in ipairs({ {}, { url = "t3code://threads/invalid/path?inject" } }) do
+    local count = #opened
+    send(a, { agent = "codex", threadID = "abc-123", t3 = t3 })
+    bridge.openLatest()
+    assert(#opened == count and saved.pending[a])
+    bridge.dismissLatest()
+end
+
 -- Foundation decoding may alias equal empty collections after a reload.
 local shared = {}
 saved = { order = shared, pending = shared, origins = shared }

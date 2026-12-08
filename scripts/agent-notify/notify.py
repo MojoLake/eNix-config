@@ -2,6 +2,7 @@
 import json
 import hashlib
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -131,6 +132,23 @@ def terminal_context():
     return None
 
 
+def t3_context():
+    """T3 passes its own thread ID to providers, distinct from their session IDs."""
+    thread_id = os.environ.get("T3CODE_THREAD_ID")
+    if not thread_id:
+        return None
+    result = {"threadID": thread_id}
+    directory = Path(os.environ.get("T3CODE_HOME") or HOME / ".t3")
+    try:
+        environment_id = (directory / "userdata/environment-id").read_text().strip()
+        if all(re.fullmatch(r"[a-fA-F0-9-]+", value) for value in (environment_id, thread_id)):
+            result["url"] = f"t3code://threads/{environment_id}/{thread_id}"
+    except OSError:
+        pass
+    # Keep the origin even if the link is unavailable: never fall back to Codex.
+    return result
+
+
 def payload(agent, event):
     session = event.get("thread-id") or event.get("session_id") or event.get("cwd") or "manual"
     return {
@@ -140,6 +158,7 @@ def payload(agent, event):
         "sessionTitle": session_title(agent, event),
         "threadID": event.get("thread-id") if agent == "codex" else None,
         "terminal": terminal_context(),
+        "t3": t3_context(),
     }
 
 

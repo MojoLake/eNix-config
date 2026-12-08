@@ -88,6 +88,13 @@ local function windowTarget(window, terminal)
 end
 
 local function findTarget(payload)
+    if payload.t3 then
+        local url = payload.t3.url
+        if type(url) == "string" and url:match("^t3code://threads/[a-fA-F0-9%-]+/[a-fA-F0-9%-]+$") then
+            return { kind = "t3", url = url }
+        end
+        return nil
+    end
     local origin = state.origins[payload.id]
     if origin and payload.terminal and origin.pid == payload.terminal.pid then
         return origin
@@ -142,6 +149,13 @@ function M.open(id)
             window:unminimize()
             if window:focus() then remove(id); save(); return end
         end
+    elseif target and target.kind == "t3" then
+        local task = hs.task.new("/usr/bin/open", function(code)
+            if code == 0 then remove(id); save()
+            else hs.alert.show("Could not open the T3 Code chat") end
+        end, { target.url })
+        M.openTask = task
+        if task and task:start() then return end
     elseif target and target.kind == "codex" then
         local task = hs.task.new("/usr/bin/open", function(code)
             if code == 0 then remove(id); save()
