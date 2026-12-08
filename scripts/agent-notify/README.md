@@ -50,6 +50,11 @@ The queue and click callbacks survive Hammerspoon restarts. Mouse-dismissed
 notifications are skipped, and notifications remain in Notification Center
 after their banners disappear.
 
+On load, the bridge rebuilds the saved queue and independently copies its
+records. Hammerspoon can decode identical empty collections as the same Lua
+table; using those tables directly corrupts the queue after a reload. Invalid
+legacy entries are dropped while valid notifications and window origins remain.
+
 Claude's prompt hook and Pi's interactive input event record the frontmost
 terminal window before work begins. Only a window belonging to the agent's
 actual terminal ancestor process is eligible; inherited environment variables

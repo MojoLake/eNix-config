@@ -1,7 +1,62 @@
 -- Own only agent notifications; leave Buddy and other applications untouched.
 local M = {}
 local prefix, settingsKey = "agent-notify:", "agentNotifications.v1"
-local state = hs.settings.get(settingsKey) or { order = {}, pending = {}, origins = {} }
+-- Hammerspoon can decode equal Foundation collections as the same Lua table
+-- (including empty arrays/dictionaries). Never mutate the decoded state: rebuild
+-- its containers and copy records independently, or pending/order/origins can
+-- become one table after a restart. Also discard malformed legacy records.
+local function copy(value, parents)
+    if type(value) ~= "table" then return value end
+    parents = parents or {}
+    if parents[value] then return nil end
+    parents[value] = true
+    local result = {}
+    for key, child in pairs(value) do result[key] = copy(child, parents) end
+    parents[value] = nil
+    return result
+end
+
+local function validId(id)
+    return type(id) == "string" and #id == 32 and id:match("^[a-f0-9]+$")
+end
+
+local function loadState()
+    local raw = hs.settings.get(settingsKey)
+    if type(raw) ~= "table" then raw = {} end
+    local result = { order = {}, pending = {}, origins = {} }
+    for id, value in pairs(type(raw.pending) == "table" and raw.pending or {}) do
+        if validId(id) and type(value) == "table" and value.id == id
+            and type(value.title) == "string" and type(value.sentAt) == "number" then
+            result.pending[id] = copy(value)
+        end
+    end
+    for id, value in pairs(type(raw.origins) == "table" and raw.origins or {}) do
+        if validId(id) and type(value) == "table" and value.kind == "window"
+            and type(value.id) == "number" and type(value.pid) == "number"
+            and type(value.bundle) == "string" then
+            result.origins[id] = copy(value)
+        end
+    end
+    local seen = {}
+    for _, id in ipairs(type(raw.order) == "table" and raw.order or {}) do
+        if validId(id) and result.pending[id] and not seen[id] then
+            result.order[#result.order + 1], seen[id] = id, true
+        end
+    end
+    -- Older corrupted state may still contain valid notifications but no order.
+    local missing = {}
+    for id in pairs(result.pending) do
+        if not seen[id] then missing[#missing + 1] = id end
+    end
+    table.sort(missing, function(a, b)
+        if result.pending[a].sentAt == result.pending[b].sentAt then return a < b end
+        return result.pending[a].sentAt < result.pending[b].sentAt
+    end)
+    for _, id in ipairs(missing) do result.order[#result.order + 1] = id end
+    return result
+end
+
+local state = loadState()
 local shortcuts = {}
 local function save() hs.settings.set(settingsKey, state) end
 local function tag(id) return prefix .. id end
@@ -156,4 +211,5 @@ end
 
 -- Restore callbacks and ordering after Hammerspoon reload/restart.
 for _, id in ipairs(state.order) do register(id) end
+save()
 return M

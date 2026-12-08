@@ -120,4 +120,39 @@ windows[2] = window(4, "Respond to greeting | user", 10, ghostty.bundle)
 send(b, { agent = "codex", terminal = ghostty, sessionTitle = "Respond to greeting" })
 bridge.openLatest()
 assert(saved.pending[b] and #alerts == 2)
-print("PASS: shortcuts, queue order, deduplication, manual dismissal, captured focus, closed/ambiguous windows, deep links, reload, unrelated notifications")
+
+-- Foundation decoding may alias equal empty collections after a reload.
+local shared = {}
+saved = { order = shared, pending = shared, origins = shared }
+bridge = loadBridge()
+send(a)
+assert(saved.order ~= saved.pending and saved.pending ~= saved.origins)
+assert(#saved.order == 1 and saved.order[1] == a and saved.pending[a])
+assert(next(saved.origins) == nil)
+bridge = loadBridge()
+bridge.dismissLatest()
+assert(#saved.order == 0 and not saved.pending[a])
+
+-- Repair a mixed legacy table, preserving valid records and rebuilding order.
+shared = {
+    [a] = { id = a, title = "Retained notification", sentAt = 50 },
+    [b] = { id = 1, kind = "window", pid = 10, bundle = ghostty.bundle },
+    junk = { title = "Invalid record" },
+}
+saved = { order = shared, pending = shared, origins = shared }
+bridge = loadBridge()
+assert(#saved.order == 1 and saved.order[1] == a and saved.pending[a])
+assert(saved.origins[b] and not saved.origins[a] and not saved.pending[b])
+assert(not saved.pending.junk)
+send(c)
+assert(#saved.order == 2 and saved.pending[a] and saved.pending[c])
+
+-- Equal nested records must not retain shared references either.
+shared = { kind = "window", id = 1, pid = 10, bundle = ghostty.bundle }
+saved = { order = {a}, pending = {
+    [a] = { id = a, title = "Retained notification", sentAt = 50, target = shared },
+}, origins = { [a] = shared, [b] = shared } }
+bridge = loadBridge()
+assert(saved.pending[a].target ~= saved.origins[a])
+assert(saved.origins[a] ~= saved.origins[b])
+print("PASS: shortcuts, queue order, deduplication, manual dismissal, captured focus, closed/ambiguous windows, deep links, reload, unrelated notifications, aliased state repair")
