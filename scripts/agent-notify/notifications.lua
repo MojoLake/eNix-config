@@ -151,13 +151,53 @@ function M.open(id)
         end
     elseif target and target.kind == "t3" then
         local task = hs.task.new("/usr/bin/open", function(code)
-            -- Electron's URL handler can navigate without bringing its window
-            -- forward on macOS. Activate the actual owning desktop explicitly.
-            local app = target.desktopPID and hs.application.applicationForPID(target.desktopPID)
-            if code == 0 and app and app:activate(true) then
-                remove(id); save()
+            local function finished(ok)
+                if ok then remove(id); save()
+                else hs.alert.show("Could not focus T3 Code; notification kept") end
+            end
+            if code ~= 0 then finished(false); return end
+            -- Nix Electron can have a broken NSRunningApplication identity
+            -- (pid -1). OmniWM retains the real window/PID and can reveal its
+            -- workspace. Query the resulting focus instead of trusting exit 0.
+            local ctl = os.getenv("HOME") .. "/.nix-profile/bin/omniwmctl"
+            if hs.fs.attributes(ctl) then
+                local function run(args, callback)
+                    M.focusTask = hs.task.new(ctl, callback, args)
+                    if not M.focusTask or not M.focusTask:start() then finished(false) end
+                end
+                local function decode(output)
+                    local ok, value = pcall(hs.json.decode, output)
+                    if ok and value and value.ok and value.result then
+                        return value.result.payload
+                    end
+                end
+                run({ "query", "windows", "--json" }, function(status, output)
+                    local data = status == 0 and decode(output)
+                    local match
+                    for _, window in ipairs(data and data.windows or {}) do
+                        if window.pid == target.desktopPID then
+                            if match then finished(false); return end
+                            match = window
+                        end
+                    end
+                    if not match then finished(false); return end
+                    run({ "window", "navigate", match.id }, function(result)
+                        if result ~= 0 then finished(false); return end
+                        hs.timer.doAfter(0.3, function()
+                            run({ "query", "focused-window", "--json" }, function(rc, out)
+                                local focus = rc == 0 and decode(out)
+                                finished(focus and focus.window and focus.window.id == match.id)
+                            end)
+                        end)
+                    end)
+                end)
             else
-                hs.alert.show("Could not focus T3 Code; notification kept")
+                local app = target.desktopPID and hs.application.applicationForPID(target.desktopPID)
+                if app then app:activate(true) end
+                hs.timer.doAfter(0.3, function()
+                    local window = hs.window.frontmostWindow()
+                    finished(window and window:application():pid() == target.desktopPID)
+                end)
             end
         end, { target.url })
         M.openTask = task

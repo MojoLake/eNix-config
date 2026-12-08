@@ -15,11 +15,12 @@ local function window(id, title, pid, bundle)
 end
 local activationOK, activatedPID = true, nil
 local fake = {
+    fs = { attributes = function() return nil end },
     application = { applicationForPID = function(pid)
-        return { activate = function() activatedPID = pid; return activationOK end }
+        return { activate = function() activatedPID = pid; if activationOK then front = window(42, "T3", pid, "com.github.Electron") else front = nil end; return activationOK end }
     end },
     settings = { get = function() return saved end, set = function(_, v) saved = v end },
-    timer = { secondsSinceEpoch = function() return now end },
+    timer = { secondsSinceEpoch = function() return now end, doAfter = function(_, fn) fn() end },
     json = { decode = function() return payload end },
     window = {
         allWindows = function() return windows end,
@@ -184,3 +185,35 @@ bridge = loadBridge()
 assert(saved.pending[a].target ~= saved.origins[a])
 assert(saved.origins[a] ~= saved.origins[b])
 print("PASS: shortcuts, queue order, deduplication, manual dismissal, captured focus, closed/ambiguous windows, deep links, reload, unrelated notifications, aliased state repair")
+
+-- OmniWM focus verification must override a successful navigate exit code.
+local originalTask, originalDecode = fake.task.new, fake.json.decode
+local reportedPID = 42
+fake.fs.attributes = function() return {} end
+fake.json.decode = function(value)
+    if type(value) == "table" then return value end
+    return payload
+end
+fake.task.new = function(command, callback, args)
+    if command == "/usr/bin/open" then return originalTask(command, callback, args) end
+    return { start = function()
+        local result = {}
+        if args[2] == "windows" then
+            result.windows = {{id = "t3-window", pid = 42}}
+        elseif args[2] == "focused-window" then
+            result.window = {id = reportedPID == 42 and "t3-window" or "other-window"}
+        else
+            assert(args[2] == "navigate" and args[3] == "t3-window")
+        end
+        callback(0, {ok = true, result = {payload = result}})
+        return true
+    end }
+end
+for _, pid in ipairs({10, 42}) do
+    reportedPID = pid
+    send(a, {t3 = {url = "t3code://threads/def-456/abc-789", desktopPID = 42}})
+    bridge.openLatest()
+    assert((saved.pending[a] == nil) == (pid == 42),
+        "dismiss only when the requested window actually has focus")
+end
+print("PASS: OmniWM verified focus and false-success retention")
