@@ -32,6 +32,22 @@ class NotificationsTest(unittest.TestCase):
         self.addCleanup(environment.stop)
         notify.os.environ.pop("T3CODE_THREAD_ID", None)
 
+    def test_t3_completion_without_tool_environment(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(notify.os.environ, {"T3CODE_HOME": temporary}):
+            directory = Path(temporary) / "userdata"
+            directory.mkdir()
+            (directory / "environment-id").write_text("def-456")
+            with closing(sqlite3.connect(directory / "statev2.sqlite")) as connection:
+                connection.execute("CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, provider TEXT, payload_json TEXT)")
+                for agent in ("codex", "claude"):
+                    connection.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)",
+                        ("abc-123", agent, json.dumps({"nativeThreadRef": {"nativeId": agent + "-session"}})))
+                connection.commit()
+            for agent in ("codex", "claude"):
+                event = {"thread-id" if agent == "codex" else "session_id": agent + "-session"}
+                self.assertEqual(notify.t3_context(agent, event)["url"], "t3code://threads/def-456/abc-123")
+            self.assertIsNone(notify.t3_context("codex", {"thread-id": "standalone"}))
+
     def test_t3_link_uses_t3_thread_and_environment(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(notify.os.environ, {
             "T3CODE_HOME": temporary, "T3CODE_THREAD_ID": "abc-123",
