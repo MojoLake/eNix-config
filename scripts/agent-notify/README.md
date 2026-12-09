@@ -23,6 +23,14 @@ finishes. Claude chats launched directly from a normal terminal still notify.
 This filter relies on the marker being inherited; wrappers that remove it
 cannot be identified by this check.
 
+T3 reviewer threads are also suppressed for both capture and completion, using
+T3's persisted `subagent` lineage after resolving the provider session ID.
+Independent chats and conversation forks still notify. Known `thread:delegated-task:`
+IDs remain silent when the database is unavailable; otherwise missing T3 metadata
+preserves the existing notification behavior. The original Codex callback runs
+before this filter. After activating this change, new hook invocations pick it up
+without restarting agents or reloading Hammerspoon.
+
 The banner contains the agent name and session name, or the project directory
 when no name is available. Codex names are read from its local SQLite database
 in read-only mode. Claude names are best-effort, from `custom-title` transcript

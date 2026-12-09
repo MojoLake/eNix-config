@@ -161,18 +161,28 @@ def t3_context(agent=None, event=None):
     # Codex's shared app-server does not pass tool-call environment variables
     # to its completion hook. Resolve the provider ID through T3's persisted map.
     native_id = (event or {}).get("thread-id") or (event or {}).get("session_id")
-    if native_id and agent:
+    subagent = False
+    if thread_id or (native_id and agent):
         try:
             database = directory / "userdata/statev2.sqlite"
             connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.2)
             try:
-                rows = connection.execute(
-                    "SELECT DISTINCT thread_id FROM orchestration_v2_projection_provider_threads "
-                    "WHERE provider = ? AND json_extract(payload_json, '$.nativeThreadRef.nativeId') = ?",
-                    (agent, native_id),
-                ).fetchall()
-                if len(rows) == 1:
-                    thread_id = rows[0][0]
+                if native_id and agent:
+                    provider = {"claude": "claudeAgent"}.get(agent, agent)
+                    rows = connection.execute(
+                        "SELECT DISTINCT thread_id FROM orchestration_v2_projection_provider_threads "
+                        "WHERE provider = ? AND json_extract(payload_json, '$.nativeThreadRef.nativeId') = ?",
+                        (provider, native_id),
+                    ).fetchall()
+                    if len(rows) == 1:
+                        thread_id = rows[0][0]
+                if thread_id:
+                    row = connection.execute(
+                        "SELECT json_extract(payload_json, '$.lineage.relationshipToParent') "
+                        "FROM orchestration_v2_projection_threads WHERE thread_id = ?",
+                        (thread_id,),
+                    ).fetchone()
+                    subagent = row is not None and row[0] == "subagent"
             finally:
                 connection.close()
         except (sqlite3.Error, ValueError):
@@ -180,6 +190,9 @@ def t3_context(agent=None, event=None):
     if not thread_id:
         return None
     result = {"threadID": thread_id}
+    # Keep known delegated tasks silent even if T3 metadata is unavailable.
+    if subagent or thread_id.startswith("thread:delegated-task:"):
+        result["subagent"] = True
     try:
         environment_id = (directory / "userdata/environment-id").read_text().strip()
         if all(re.fullmatch(r"[a-fA-F0-9-]+", value) for value in (environment_id, thread_id)):
@@ -246,7 +259,10 @@ def main():
     if agent == "codex" and not capture:
         if event.get("type") != "agent-turn-complete" or not codex_should_notify(event.get("thread-id")):
             return
-    send_to_hammerspoon(payload(agent, event), capture=capture)
+    data = payload(agent, event)
+    if (data.get("t3") or {}).get("subagent"):
+        return
+    send_to_hammerspoon(data, capture=capture)
 
 
 if __name__ == "__main__":
