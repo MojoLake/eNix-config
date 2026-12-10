@@ -24,14 +24,30 @@ end
 function M.start()
     local watcher = hs.application.watcher
     local previous
+    local sessionAllowed = false
+    -- Include hidden/minimized windows and windows on other Spaces. Only closing
+    -- the last standard window ends a session through this filter.
+    local filter = hs.window.filter
+    M.windows = filter.new(false):setAppFilter("Slack", { allowRoles = "AXStandardWindow" })
+    M.windows:subscribe(filter.hasNoWindows, function() sessionAllowed = false end)
     M.watcher = watcher.new(function(_, event, app)
-        if event ~= watcher.activated or not app then return end
+        if not app then return end
+        if app:bundleID() == slackBundleID
+            and (event == watcher.hidden or event == watcher.terminated) then
+            sessionAllowed = false
+            return
+        end
+        if event ~= watcher.activated then return end
         if app:bundleID() ~= slackBundleID then
             previous = app
             return
         end
+        if sessionAllowed then return end
         local now = os.date("*t")
-        if M.isBreak(now.min) or M.badgeAllows(readBadge()) then return end
+        if M.isBreak(now.min) or M.badgeAllows(readBadge()) then
+            sessionAllowed = true
+            return
+        end
         app:hide()
         if previous and previous:isRunning() then previous:activate() end
         local wait = 30 - now.min % 30
