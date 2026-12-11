@@ -46,6 +46,12 @@ in
     # Tiling window manager; not in stable nixpkgs yet.
     unstablePkgs.omniwm
     hammerspoon
+
+    # Go work (verda-cli, verdacloud-sdk-go); their Makefiles pin the exact toolchain via GOTOOLCHAIN.
+    pkgs.go
+    # goimports, run by the repos' pre-commit hooks.
+    pkgs.gotools
+    pkgs.pre-commit
   ];
 
   # Desktop modifier exceptions; the Command/Option swap remains in macOS settings.
