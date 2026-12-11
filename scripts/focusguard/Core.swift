@@ -69,12 +69,22 @@ struct GuardState: Codable {
         observedAt = now
     }
 
-    mutating func unlock(site: String, minutes: Int, now: Double, policy: Policy) throws {
-        guard policy.sites[site] != nil, (1...policy.maxMinutes).contains(minutes) else {
-            throw GuardError("Unknown site or duration outside 1...\(policy.maxMinutes) minutes.")
+    func validateUnlock(sites: [String], minutes: Int, policy: Policy) throws {
+        guard !sites.isEmpty, Set(sites).count == sites.count,
+              sites.allSatisfy({ policy.sites[$0] != nil }), (1...policy.maxMinutes).contains(minutes) else {
+            throw GuardError("Choose distinct configured sites and 1...\(policy.maxMinutes) minutes.")
         }
-        guard grants[site] == nil else { throw GuardError("Already unlocked; lock it before requesting another exception.") }
-        grants[site] = Grant(expires: now + Double(minutes * 60), remaining: Double(minutes * 60))
+        guard sites.allSatisfy({ grants[$0] == nil }) else {
+            throw GuardError("A requested site is already unlocked; lock it before requesting another exception.")
+        }
+    }
+
+    mutating func unlock(sites: [String], minutes: Int, now: Double, policy: Policy) throws {
+        // Validate the entire selection before changing any grant. All sites share
+        // one wall-clock window, using the existing persisted per-site format.
+        try validateUnlock(sites: sites, minutes: minutes, policy: policy)
+        let grant = Grant(expires: now + Double(minutes * 60), remaining: Double(minutes * 60))
+        for site in sites { grants[site] = grant }
     }
 }
 

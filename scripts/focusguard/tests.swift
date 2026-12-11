@@ -22,7 +22,8 @@ struct Tests {
         }
         let passages = try JSONDecoder().decode([Passage].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
         try check(passages.count == 30 && Set(passages.map(\.topic)).count == 6, "30 passages across six topics")
-        let policy = Policy(sites: ["youtube": ["youtube.com", "www.youtube.com"], "x": ["x.com"]],
+        let policy = Policy(sites: ["youtube": ["youtube.com", "www.youtube.com"], "x": ["x.com"],
+                                   "linkedin": ["linkedin.com"]],
                             passages: passages, defaultMinutes: 20, maxMinutes: 30)
         try policy.validate()
         try check(normalizedWords("Don't  cache—twice!") == normalizedWords("don’t cache twice."), "prose punctuation, case and whitespace")
@@ -87,20 +88,53 @@ struct Tests {
         try rejects("damaged markers") { _ = try Hosts.render(blocked.replacingOccurrences(of: Hosts.end, with: ""), policy: policy, grants: [:]) }
 
         var state = GuardState(observedAt: 100)
-        try state.unlock(site: "youtube", minutes: 1, now: 100, policy: policy)
-        try rejects("overlong duration") { try state.unlock(site: "x", minutes: 31, now: 100, policy: policy) }
-        try rejects("unknown site") { try state.unlock(site: "evil", minutes: 1, now: 100, policy: policy) }
-        try rejects("extend without relocking") { try state.unlock(site: "youtube", minutes: 1, now: 100, policy: policy) }
+        try state.unlock(sites: ["youtube"], minutes: 1, now: 100, policy: policy)
+        try rejects("overlong duration") { try state.unlock(sites: ["x"], minutes: 31, now: 100, policy: policy) }
+        try rejects("unknown site") { try state.unlock(sites: ["evil"], minutes: 1, now: 100, policy: policy) }
+        try rejects("extend without relocking") { try state.unlock(sites: ["youtube"], minutes: 1, now: 100, policy: policy) }
         state.advance(now: 159, elapsed: 59, policy: policy)
         try check(state.grants["youtube"] != nil, "exception before expiry")
         state.advance(now: 160, elapsed: 1, policy: policy)
         try check(state.grants.isEmpty, "expiry at exact boundary")
-        try state.unlock(site: "youtube", minutes: 1, now: 160, policy: policy)
+        try state.unlock(sites: ["youtube"], minutes: 1, now: 160, policy: policy)
         state.advance(now: 10, elapsed: 1, policy: policy)
         try check(state.grants.isEmpty, "clock rollback closes exception")
-        try state.unlock(site: "x", minutes: 1, now: 10, policy: policy)
+        try state.unlock(sites: ["x"], minutes: 1, now: 10, policy: policy)
         state.advance(now: 11, elapsed: 61, policy: policy)
         try check(state.grants.isEmpty, "monotonic expiry includes sleep")
+
+        var shared = GuardState(observedAt: 100)
+        for invalid in [[], ["x", ""], ["x", "evil"], ["x", "x"]] {
+            try rejects("invalid group") { try shared.unlock(sites: invalid, minutes: 1, now: 100, policy: policy) }
+            try check(shared.grants.isEmpty, "invalid group grants no partial access")
+        }
+        try rejects("overlong group duration") {
+            try shared.unlock(sites: ["linkedin", "x"], minutes: 31, now: 100, policy: policy)
+        }
+        try shared.unlock(sites: ["linkedin", "x"], minutes: 1, now: 100, policy: policy)
+        try check(shared.grants.count == 2 && shared.grants.values.allSatisfy { $0.expires == 160 && $0.remaining == 60 },
+                  "group has one shared window")
+        try rejects("overlapping group") {
+            try shared.unlock(sites: ["youtube", "x"], minutes: 2, now: 110, policy: policy)
+        }
+        try check(shared.grants["youtube"] == nil && shared.grants["x"]?.expires == 160,
+                  "overlap neither partially unlocks nor extends existing access")
+        let sharedHosts = try Hosts.render(blocked, policy: policy, grants: shared.grants)
+        try check(!sharedHosts.contains("linkedin.com") && !sharedHosts.contains("x.com") && sharedHosts.contains("youtube.com"),
+                  "only selected group is unblocked")
+        var relocked = shared
+        relocked.grants.removeValue(forKey: "x")
+        try check(relocked.grants["linkedin"]?.expires == 160, "manual lock leaves other deadline unchanged")
+        shared.advance(now: 159, elapsed: 59, policy: policy)
+        try check(shared.grants.count == 2, "both sites open before shared deadline")
+        shared.advance(now: 160, elapsed: 1, policy: policy)
+        try check(shared.grants.isEmpty, "both sites close at shared deadline")
+        try shared.unlock(sites: ["linkedin", "x"], minutes: 1, now: 160, policy: policy)
+        shared.advance(now: 10, elapsed: 1, policy: policy)
+        try check(shared.grants.isEmpty, "clock rollback closes entire group")
+        try shared.unlock(sites: ["linkedin", "x"], minutes: 1, now: 10, policy: policy)
+        shared.advance(now: 11, elapsed: 61, policy: policy)
+        try check(shared.grants.isEmpty, "sleep expires entire group")
 
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("focusguard-tests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
@@ -113,15 +147,16 @@ struct Tests {
         try runtime.tick(now: 100)
         try check(String(contentsOfFile: runtime.hostsPath, encoding: .utf8) == blocked, "filesystem enforcement")
         state = GuardState(observedAt: 100)
-        try state.unlock(site: "youtube", minutes: 1, now: 100, policy: policy)
+        try state.unlock(sites: ["youtube", "x"], minutes: 1, now: 100, policy: policy)
         try runtime.save(state)
         // A fresh Runtime simulates a daemon restart loading persisted exceptions.
         let restarted = Runtime(directory: temp.path, hostsPath: runtime.hostsPath, flushDNS: false)
         try restarted.tick(now: 110)
         try check(!String(contentsOfFile: runtime.hostsPath, encoding: .utf8).contains("youtube.com"), "restart retains valid exception")
+        try check(!String(contentsOfFile: runtime.hostsPath, encoding: .utf8).contains("x.com"), "restart retains second site in group")
         let browserPath = runtime.path("browser-state.json")
         let browser = try JSONDecoder().decode(BrowserState.self, from: Data(contentsOf: URL(fileURLWithPath: browserPath)))
-        try check(browser.expires["youtube"] == 160 && browser.generatedAt == 110 && browser.enabled,
+        try check(browser.expires == ["youtube": 160, "x": 160] && browser.generatedAt == 110 && browser.enabled,
                   "browser deadline survives service restart without extending grant")
         let attributes = try FileManager.default.attributesOfItem(atPath: browserPath)
         try check((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o644, "browser status readable by Chrome")

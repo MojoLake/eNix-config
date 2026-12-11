@@ -117,6 +117,17 @@ try {
   native.onMessage.emit(state(now, {x: 1000}));
   await settle();
   assert.equal(dynamicRules.length, 1, "fresh daemon state restores a still-valid break");
+  native.onMessage.emit(state(now, {x: 505, youtube: 505}));
+  await settle();
+  assert.equal(dynamicRules.length, 0, "shared window opens both selected sites");
+  tabs = [{id: 1, url: "https://x.com/home"}, {id: 2, url: "https://youtube.com/"},
+          {id: 3, url: "https://work.test/"}];
+  now = 505;
+  intervals.at(-1)(); // The current worker's timer after the simulated restart.
+  await settle();
+  assert.ok(tabs[0].url.startsWith("chrome-extension:"), "first site closes at shared deadline");
+  assert.ok(tabs[1].url.startsWith("chrome-extension:"), "second site closes at shared deadline");
+  assert.equal(tabs[2].url, "https://work.test/", "shared expiry leaves unrelated tab untouched");
   native.onMessage.emit({...state(now), enabled: false});
   await settle();
   assert.equal(dynamicRules.length, 0, "uninstall removes browser rules");

@@ -10,7 +10,7 @@ The interface is a terminal command.
 ## Current policy
 
 - YouTube, LinkedIn, and X (including the configured mobile/alternate hostnames).
-- Unblocking one service requires a completed interactive tutoring session and a
+- Unblocking one or more services requires a completed interactive tutoring session and a
   reason. Sessions usually take 5–10 minutes, with 1–2 problems and at most two
   evaluated attempts per problem. There is no perfect-score requirement or timer
   that forces you to wait.
@@ -52,7 +52,8 @@ The interface is a terminal command.
 - Legacy passages are shuffled without repeats until the set is complete. Each passage
   has two recall questions, alternating on later visits.
 - Default exception: 20 minutes; maximum: 30 minutes.
-- Other services remain blocked during the exception.
+- Comma-separated services share one wall-clock window and expire together; time
+  runs even when neither site is in use. Other services remain blocked.
 - Exceptions expire automatically and survive service restarts. Sleep counts
   toward the expiry; rolling the clock backwards closes exceptions.
 - The reason is recorded locally, not assessed by AI.
@@ -94,6 +95,7 @@ An activation failure attempts to restore the previous files and service.
 focusguard unlock youtube       # defaults to 20 minutes
 focusguard unlock linkedin 10
 focusguard unlock x 5
+focusguard unlock linkedin,x 10 # one session, both sites for the same 10-minute window
 focusguard unlock youtube --offline
 focusguard learn                # tutoring without any website exception
 focusguard learn --offline      # question-first self-check, no model calls
@@ -103,6 +105,14 @@ focusguard status
 focusguard lock youtube         # end one exception early
 focusguard lock                 # end all exceptions
 ```
+
+Multiple sites need only one learning session and one reason. The whole request
+is rejected if any selected site is unknown, repeated, or already unlocked; an
+existing exception cannot be extended this way. `focusguard lock` closes both,
+or `focusguard lock x` closes just X without changing LinkedIn's deadline.
+The same comma-separated syntax works with `unlock-typing`.
+To enable this feature, update both the Home Manager wrapper and the privileged
+service using the install steps above.
 
 `learn` and `progress` do not use administrator authentication. `unlock` checks the
 installed blocker and requested exception first, runs the tutor as your normal

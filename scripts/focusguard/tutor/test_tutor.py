@@ -359,6 +359,25 @@ class TutorTests(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertEqual(run.call_args[0][0][-1], "capabilities")
 
+    def test_multi_site_preflight_validates_entire_selection_and_installed_capability(self):
+        policy = Path(self.tmp.name) / "policy.json"
+        policy.write_text(json.dumps({"sites": {"linkedin": [], "x": []}, "defaultMinutes": 20, "maxMinutes": 30}))
+        with patch.object(tutor, "GUARD", policy), patch.object(tutor, "POLICY", policy), patch.object(tutor.subprocess, "run") as run:
+            for selection in ("linkedin,badsite", "linkedin,", ",x", "x,x", ""):
+                with self.subTest(selection=selection), self.assertRaises(ValueError):
+                    tutor.preflight(selection, 5)
+            run.assert_not_called()
+            run.return_value.returncode = 0
+            run.return_value.stdout = "tutor-v1\n"
+            with self.assertRaisesRegex(ValueError, "multi-site update"):
+                tutor.preflight("linkedin,x", 5)
+            self.assertEqual(run.call_count, 1)
+            run.reset_mock()
+            run.return_value.stdout = "tutor-v1 multi-site-v1\n"
+            for minutes, expected in ((None, 20), (5, 5)):
+                self.assertEqual(tutor.preflight("linkedin,x", minutes), expected)
+                run.assert_called_with(["/usr/bin/sudo", str(tutor.GUARD), "check-unlock", "linkedin,x", str(expected)], check=True)
+
     def test_rotation_and_arithmetic_limit_across_multiple_cycles_and_outcomes(self):
         for outcome in ("correct", "incorrect", None):
             with self.subTest(outcome=outcome):
@@ -463,19 +482,20 @@ class TutorTests(unittest.TestCase):
         self.assertEqual(140 * .5, 70)
 
     def test_unlock_requires_completed_study_before_privileged_grant(self):
-        with patch.object(tutor.sys, "argv", ["tutor.py", "unlock", "youtube", "5"]), \
-             patch.object(tutor.sys.stdin, "isatty", return_value=True), \
-             patch.object(tutor.os, "geteuid", return_value=501), \
-             patch.object(tutor, "Store", return_value=self.store), \
-             patch.object(tutor, "preflight", return_value=5), \
-             patch.object(tutor, "study", side_effect=KeyboardInterrupt) as study, \
-             patch.object(tutor.subprocess, "run") as run:
-            with self.assertRaises(KeyboardInterrupt):
+        for selection in ("youtube", "linkedin,x"):
+            with patch.object(tutor.sys, "argv", ["tutor.py", "unlock", selection, "5"]), \
+                 patch.object(tutor.sys.stdin, "isatty", return_value=True), \
+                 patch.object(tutor.os, "geteuid", return_value=501), \
+                 patch.object(tutor, "Store", return_value=self.store), \
+                 patch.object(tutor, "preflight", return_value=5), \
+                 patch.object(tutor, "study", side_effect=KeyboardInterrupt) as study, \
+                 patch.object(tutor.subprocess, "run") as run:
+                with self.assertRaises(KeyboardInterrupt):
+                    tutor.main()
+                run.assert_not_called()
+                study.side_effect = None
                 tutor.main()
-            run.assert_not_called()
-            study.side_effect = None
-            tutor.main()
-            run.assert_called_once_with(["/usr/bin/sudo", str(tutor.GUARD), "unlock-tutored", "youtube", "5"], check=True)
+                run.assert_called_once_with(["/usr/bin/sudo", str(tutor.GUARD), "unlock-tutored", selection, "5"], check=True)
 
 
 if __name__ == "__main__":

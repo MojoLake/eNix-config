@@ -113,6 +113,7 @@ func main() throws {
           focusguard install                 Build/install the Nix-configured policy (administrator access)
           focusguard status                  Show blocks and temporary exceptions
           focusguard unlock youtube [20]     Interactive tutor, then a timed exception
+          focusguard unlock linkedin,x 10    Both sites for one shared 10-minute window
           focusguard learn [--offline]       Study without unblocking a site; resumes progress
           focusguard progress                Show tutoring evidence and next topic
           focusguard unlock-typing SITE [20] Legacy passage-typing challenge
@@ -121,7 +122,7 @@ func main() throws {
         """)
         return
     }
-    if command == "capabilities" { print("tutor-v1"); return }
+    if command == "capabilities" { print("tutor-v1 multi-site-v1"); return }
     if command == "browser-bridge" {
         try browserBridge(path: runtime.path("browser-state.json"))
         return
@@ -160,11 +161,12 @@ func main() throws {
         }
         print("Service loaded. Policy: \(runtime.path("policy.json"))")
     case "unlock", "unlock-tutored", "check-unlock":
-        guard (2...3).contains(args.count) else { throw GuardError("Usage: focusguard unlock SITE [MINUTES]") }
+        guard (2...3).contains(args.count) else { throw GuardError("Usage: focusguard unlock SITE[,SITE...] [MINUTES]") }
         let policy = try runtime.policy()
-        let site = args[1]
+        let sites = args[1].components(separatedBy: ",")
+        let selectionLabel = sites.joined(separator: ", ")
         let minutes = args.count == 3 ? Int(args[2]) : policy.defaultMinutes
-        guard policy.sites[site] != nil, let minutes, (1...policy.maxMinutes).contains(minutes) else {
+        guard let minutes, (1...policy.maxMinutes).contains(minutes) else {
             throw GuardError("Choose \(policy.sites.keys.sorted().joined(separator: ", ")) and 1...\(policy.maxMinutes) minutes.")
         }
         // Do not grant access without a running service to expire it.
@@ -174,7 +176,7 @@ func main() throws {
                 let now = Date().timeIntervalSince1970
                 var state = runtime.state(now: now)
                 state.advance(now: now, elapsed: max(0, now - state.observedAt), policy: policy)
-                guard state.grants[site] == nil else { throw GuardError("Already unlocked; lock it before requesting another exception.") }
+                try state.validateUnlock(sites: sites, minutes: minutes, policy: policy)
             }
             return
         }
@@ -191,14 +193,14 @@ func main() throws {
             let now = Date().timeIntervalSince1970
             var state = runtime.state(now: now)
             state.advance(now: now, elapsed: max(0, now - state.observedAt), policy: policy)
-            guard state.grants[site] == nil else { throw GuardError("Already unlocked; lock it before requesting another exception.") }
+            try state.validateUnlock(sites: sites, minutes: minutes, policy: policy)
             if command == "unlock-tutored" { return nil }
             var learning = try runtime.learning()
             let selection = learning.next(in: policy.passages!)
             try runtime.saveLearning(learning)
             return selection
         }
-        print("Why do you need \(site) for \(minutes) minutes? ", terminator: "")
+        print("Why do you need \(selectionLabel) for one \(minutes)-minute window? ", terminator: "")
         fflush(stdout)
         guard let reason = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines),
               (10...1000).contains(reason.count) else { throw GuardError("Enter a reason of 10–1000 characters.") }
@@ -210,8 +212,8 @@ func main() throws {
             let now = Date().timeIntervalSince1970
             var state = runtime.state(now: now)
             state.advance(now: now, elapsed: max(0, now - state.observedAt), policy: policy)
-            try state.unlock(site: site, minutes: minutes, now: now, policy: policy)
-            try runtime.audit(site: site, reason: reason, minutes: minutes)
+            try state.unlock(sites: sites, minutes: minutes, now: now, policy: policy)
+            for site in sites { try runtime.audit(site: site, reason: reason, minutes: minutes) }
             try runtime.save(state)
             try runtime.apply(policy: policy, state: state)
             if let (passage, _) = selection {
@@ -220,7 +222,7 @@ func main() throws {
                 try runtime.saveLearning(learning)
             }
         }
-        print("\(site) allowed for \(minutes) minutes. Restart the browser if it cached the block.")
+        print("\(selectionLabel) allowed for one \(minutes)-minute window. Restart the browser if it cached the block.")
     case "lock":
         guard args.count <= 2 else { throw GuardError("Usage: focusguard lock [SITE]") }
         try requireService()

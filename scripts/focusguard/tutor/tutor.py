@@ -591,14 +591,17 @@ def preflight(site, minutes):
     if not GUARD.is_file():
         raise ValueError("Install FocusGuard first: focusguard install")
     policy = json.loads(POLICY.read_text())
-    if site not in policy["sites"]:
-        raise ValueError("Choose a configured site: " + ", ".join(sorted(policy["sites"])))
+    sites = site.split(",")
+    if len(set(sites)) != len(sites) or any(name not in policy["sites"] for name in sites):
+        raise ValueError("Choose distinct configured sites, separated by commas: " + ", ".join(sorted(policy["sites"])))
     duration = policy["defaultMinutes"] if minutes is None else minutes
     if not 1 <= duration <= policy["maxMinutes"]:
         raise ValueError(f"Choose 1–{policy['maxMinutes']} minutes")
     capabilities = subprocess.run([str(GUARD), "capabilities"], capture_output=True, text=True)
     if capabilities.returncode or "tutor-v1" not in capabilities.stdout:
         raise ValueError("The installed blocker needs the tutor update. Run focusguard install first; focusguard learn works without it.")
+    if len(sites) > 1 and "multi-site-v1" not in capabilities.stdout.split():
+        raise ValueError("The installed blocker needs the multi-site update. Run focusguard install first.")
     # This checks the daemon, current policy and grant before spending study time.
     subprocess.run(["/usr/bin/sudo", str(GUARD), "check-unlock", site, str(duration)], check=True)
     return duration
@@ -607,7 +610,7 @@ def preflight(site, minutes):
 def main():
     parser = argparse.ArgumentParser(description="FocusGuard's unprivileged tutor")
     parser.add_argument("command", choices=["learn", "progress", "unlock"])
-    parser.add_argument("site", nargs="?")
+    parser.add_argument("site", nargs="?", help="site or comma-separated sites, e.g. linkedin,x (one shared timer)")
     parser.add_argument("minutes", nargs="?", type=int)
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
