@@ -225,6 +225,26 @@ in
     ''
   );
 
+  programs.ssh = {
+    enable = true;
+    enableDefaultConfig = false;
+    settings = {
+      "*" = {
+        addKeysToAgent = "no";
+        serverAliveInterval = 0;
+        serverAliveCountMax = 3;
+        hashKnownHosts = false;
+        userKnownHostsFile = "~/.ssh/known_hosts";
+      };
+
+      elab = {
+        hostname = "100.95.222.1"; # tailscale ip
+        user = "elias";
+        identityFile = "~/.ssh/id_ed25519";
+      };
+    };
+  };
+
   # <3 hashimoto
   programs.ghostty = {
     enable = true;
