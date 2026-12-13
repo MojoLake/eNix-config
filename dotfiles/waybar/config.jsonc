@@ -42,6 +42,8 @@
   "network": {
     "format-wifi": "Wi-Fi",
     "format-disconnected": "No Wi-Fi",
+    "format-disabled": "Wi-Fi off",
+    "tooltip-format-disabled": "Wi-Fi is off. Click to open Wi-Fi settings.",
     "on-click": "@wifi-manager@ --toggle"
   },
 
