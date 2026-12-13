@@ -242,6 +242,12 @@ in
         user = "elias";
         identityFile = "~/.ssh/id_ed25519";
       };
+
+      ecore = {
+        hostname = "86.38.182.95";
+        user = "root";
+        identityFile = "~/.ssh/id_ed25519";
+      };
     };
   };
 
