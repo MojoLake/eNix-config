@@ -32,6 +32,11 @@ in
 
   targets.darwin.defaults."com.apple.menuextra.clock".ShowSeconds = true;
 
+  targets.darwin.defaults.NSGlobalDomain = {
+    KeyRepeat = 2; # Lower = faster repetition.
+    InitialKeyRepeat = 15; # Lower = shorter initial delay.
+  };
+
   # Enable flakes for this user without touching the system nix.conf.
   xdg.configFile."nix/nix.conf".text = ''
     experimental-features = nix-command flakes
