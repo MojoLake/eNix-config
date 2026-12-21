@@ -4,7 +4,9 @@
 
 - Default to read-only work. Do not create, modify, move, or delete files unless the user explicitly asks for an implementation or other change.
 - Once the user has explicitly requested a change, make all file edits reasonably required to complete that request without asking for permission for each individual file. Keep those edits within the requested scope.
-- Do not commit changes or activate configurations unless the user explicitly asks for that action.
+- Commit completed, validated changes by default unless the user asks otherwise. Keep unrelated work out of the commit.
+- Apply requested Home Manager changes with `home-manager switch` by default. Consider all pending changes the switch would apply. If switching could disrupt the user's current work, build or preview first and ask before switching if the risk remains. Examples include interrupting a call, disconnecting an active network session, or restarting a service running a job.
+- Push commits or activate a system-wide NixOS configuration only when explicitly requested.
 
 ## Commit Messages
 
