@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Stream one clip per SSH session and deliver transcripts in recording order."""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import time
+
+state = Path(os.environ["XDG_RUNTIME_DIR"]) / "dictation"
+status = state / "status"
+
+
+def notify(message):
+    sp.run(["notify-send", "-t", "3500", "Dictation", message])
+
+
+def focused():
+    window = json.loads(sp.check_output(["niri", "msg", "--json", "focused-window"]))
+    return window and window["id"]
+
+
+def jobs():
+    # A killed client must not block later pastes.
+    for job in sorted(state.glob("clip-*")):
+        if Path("/proc", job.name.split("-")[-1]).exists():
+            yield job
+        else:
+            job.unlink(missing_ok=True)
+
+
+@contextmanager
+def update():
+    # Serialize only status changes, never capture or recognition.
+    with (state / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            clips = list(jobs())
+            recording = any(clip.read_text() == "mic" for clip in clips)
+            pending = len(clips) - int(recording)
+            labels = ["● MIC"] if recording else []
+            if pending:
+                labels.append("Transcribing…" + (f" ({pending})" if pending > 1 else ""))
+            if labels:
+                status.write_text("  ".join(labels) + "\n")
+            else:
+                status.unlink(missing_ok=True)
+
+
+def capture(job):
+    command = ["ssh", "-T", "-oBatchMode=yes", "-oConnectTimeout=6",
+               "-oServerAliveInterval=10", "-oServerAliveCountMax=2",
+               "elab", "~/elab-config/dictation/transcribe"]
+    with sp.Popen(command, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as remote:
+        try:
+            with sp.Popen(["pw-record", "--raw", "--rate=16000", "--channels=1",
+                           "--format=s16", "-"], stdout=remote.stdin) as recorder:
+                remote.stdin.close()  # Only the recorder holds the pipe open.
+                deadline = time.monotonic() + 600
+                try:
+                    while job.read_text() == "mic" and time.monotonic() < deadline:
+                        if recorder.poll() is not None or remote.poll() is not None:
+                            raise RuntimeError("Recording interrupted. Check the microphone and elab.")
+                        time.sleep(0.04)
+                finally:
+                    recorder.terminate()
+            with update():
+                job.write_text("pending")
+            remote.stdin = None
+            output, _ = remote.communicate(timeout=120)
+            if remote.returncode:
+                raise RuntimeError("Transcription failed. Check your connection to elab.")
+            return " ".join(output.splitlines()).strip()
+        finally:
+            if remote.poll() is None:
+                remote.kill()
+
+
+def main():
+    state.mkdir(mode=0o700, exist_ok=True)
+    with update():
+        for clip in jobs():
+            if clip.read_text() == "mic":
+                clip.write_text("pending")
+                return
+        job = state / f"clip-{time.monotonic_ns():020d}-{os.getpid()}"
+        job.write_text("mic")
+    try:
+        target = focused()
+        text = capture(job)
+        if not text:
+            return notify("No speech detected.")
+        while True:
+            with update():
+                if next(jobs()) == job:
+                    break
+            time.sleep(0.1)
+        sp.run(["wl-copy"], input=text, text=True, check=True)
+        if target is None or focused() != target:
+            return notify("Focus changed. Transcript copied to clipboard.")
+        sp.run([Path(__file__).with_name("macos-key"), "v"], check=True)
+        time.sleep(0.2)  # Give the app time to read before the next clipboard change.
+    except RuntimeError as error:
+        notify(str(error))
+    except (OSError, sp.SubprocessError):
+        notify("Dictation failed. Check the microphone, elab and paste permissions.")
+        raise
+    finally:
+        with update():
+            job.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()

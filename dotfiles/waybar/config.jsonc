@@ -8,6 +8,7 @@
   ],
 
   "modules-right": [
+    "custom/dictation",
     "custom/recording",
     "custom/touchpad-disabled",
     "niri/language",
@@ -16,6 +17,12 @@
     "battery",
     "clock"
   ],
+
+  "custom/dictation": {
+    "exec": "cat \"$XDG_RUNTIME_DIR/dictation/status\" 2>/dev/null || true",
+    "interval": 1,
+    "tooltip": false
+  },
 
   "custom/recording": {
     "exec": "printf '●\\n'",
