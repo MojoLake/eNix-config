@@ -1,0 +1,218 @@
+--- a/src/dbus/proxies.rs
++++ b/src/dbus/proxies.rs
+@@ -66,6 +66,10 @@
+     /// Device type (2 = WiFi)
+     #[zbus(property)]
+     fn device_type(&self) -> zbus::Result<u32>;
++
++    /// Current device state
++    #[zbus(property, name = "State")]
++    fn device_state(&self) -> zbus::Result<u32>;
+ 
+     /// Current active connection
+     #[zbus(property)]
+--- a/src/dbus/network_manager.rs
++++ b/src/dbus/network_manager.rs
+@@ -284,6 +284,15 @@
+ 
+         log::info!("Disconnected from WiFi");
+         Ok(())
++    }
++
++    /// Only a disconnected, available device needs background reconnect scans.
++    pub(crate) async fn is_disconnected(&self) -> zbus::Result<bool> {
++        let device = DeviceProxy::builder(&self.connection)
++            .path(self.wifi_device_path.clone())?
++            .build()
++            .await?;
++        Ok(device.device_state().await? == 30)
+     }
+ 
+     /// Enable or disable WiFi radio.
+--- a/src/app/mod.rs
++++ b/src/app/mod.rs
+@@ -464,7 +464,6 @@
+             *last = visible;
+             if !visible {
+                 scanning::stop_wifi_auto_scan(&state);
+-                // Stop bg reconnect too — panel is opening so fast loop takes over.
+                 scanning::stop_wifi_bg_reconnect(&state);
+                 vpn::stop_vpn_refresh(&state);
+                 bluetooth::stop_bt_background_tasks(&state);
+@@ -473,47 +472,22 @@
+                     bluetooth::stop_bt_discovery(state_bt).await;
+                 });
+ 
+-                // If Wi-Fi is currently disconnected, start the slow background
+-                // reconnect loop so NM can find and join a saved network.
++                // Reconnect scans are useful only while the device is available,
++                // disconnected, and the panel is hidden.
+                 let state_bg = Rc::clone(&state);
++                let panel_visible = panel_state.visible.clone();
+                 glib::spawn_future_local(async move {
+                     let wifi = get_wifi(&state_bg);
+-                    // NM device state 100 = Activated (connected).
+-                    // We check by asking for the active connection path;
+-                    // a path of "/" means no active connection.
+-                    let is_connected = match wifi
+-                        .connection()
+-                        .call_method(
+-                            Some("org.freedesktop.NetworkManager"),
+-                            wifi.wifi_device_path(),
+-                            Some("org.freedesktop.DBus.Properties"),
+-                            "Get",
+-                            &("org.freedesktop.NetworkManager.Device", "ActiveConnection"),
+-                        )
+-                        .await
+-                    {
+-                        Ok(msg) => {
+-                            match msg.body().deserialize::<zbus::zvariant::OwnedObjectPath>() {
+-                                Ok(path) => path.as_str() != "/",
+-                                Err(error) => {
+-                                    log::warn!(
+-                                        "Could not decode NetworkManager ActiveConnection: {error}"
+-                                    );
+-                                    false
+-                                }
+-                            }
++                    match wifi.is_disconnected().await {
++                        Ok(true) if !panel_visible.load(Ordering::Relaxed) => {
++                            scanning::start_wifi_bg_reconnect(state_bg);
+                         }
+-                        Err(_) => false,
+-                    };
+-
+-                    if !is_connected {
+-                        log::info!("Panel hidden while disconnected — starting bg reconnect loop");
+-                        scanning::start_wifi_bg_reconnect(state_bg);
+-                    } else {
+-                        log::info!("Panel hidden while connected — no bg reconnect needed");
++                        Ok(_) => {}
++                        Err(error) => log::warn!("Failed to read Wi-Fi device state: {error}"),
+                     }
+                 });
+             } else {
++                scanning::stop_wifi_bg_reconnect(&state);
+                 if wifi_tab.is_active() {
+                     scanning::start_wifi_auto_scan(
+                         Rc::clone(&state),
+--- a/src/app/live_updates.rs
++++ b/src/app/live_updates.rs
+@@ -2,6 +2,7 @@
+ 
+ use std::cell::RefCell;
+ use std::rc::Rc;
++use std::sync::atomic::Ordering;
+ 
+ use gtk4::glib;
+ use gtk4::prelude::*;
+@@ -81,6 +82,7 @@
+         let status = status.clone();
+         let switch = switch.clone();
+         let wifi_tab = wifi_tab.clone();
++        let panel_visible = panel_visible.clone();
+         async move {
+             refreshes
+                 .run(std::time::Duration::from_millis(300), |kind| {
+@@ -90,6 +92,7 @@
+                     let switch = switch.clone();
+                     let wifi_tab = wifi_tab.clone();
+                     let home = home.clone();
++                    let panel_visible = panel_visible.clone();
+                     async move {
+                         let wifi = get_wifi(&state);
+                         if kind == RefreshKind::Device {
+@@ -104,7 +107,7 @@
+                                 }
+                             }
+                         }
+-                        if wifi_tab.is_active() {
++                        if panel_visible.load(Ordering::Relaxed) && wifi_tab.is_active() {
+                             refresh_list(&state, &list_box, &status).await;
+                         }
+                     }
+@@ -117,6 +120,7 @@
+     {
+         let state = Rc::clone(&state);
+         let refreshes = Rc::clone(&refreshes);
++        let panel_visible = panel_visible.clone();
+ 
+         glib::spawn_future_local(async move {
+             let wifi = get_wifi(&state);
+@@ -163,24 +167,11 @@
+                     args.reason
+                 );
+ 
+-                // NM device state constants:
+-                //   20  = Unavailable  (e.g. Wi-Fi radio off)
+-                //   30  = Disconnected
+-                //   100 = Activated (connected)
+-                let new_state = args.new_state;
+-
+-                let is_hidden = !panel_visible.load(std::sync::atomic::Ordering::Relaxed);
+-
+-                if new_state == 100 {
+-                    // Connected — stop the background reconnect loop immediately.
++                // NM device state 30 means available but disconnected.
++                if args.new_state == 30 && !panel_visible.load(Ordering::Relaxed) {
++                    super::scanning::start_wifi_bg_reconnect(Rc::clone(&state));
++                } else {
+                     super::scanning::stop_wifi_bg_reconnect(&state);
+-                    log::info!("StateChanged: connected — bg reconnect loop stopped");
+-                } else if (new_state == 30 || new_state == 20) && is_hidden {
+-                    // Disconnected while panel is hidden — start the loop.
+-                    super::scanning::start_wifi_bg_reconnect(Rc::clone(&state));
+-                    log::info!(
+-                        "StateChanged: disconnected while hidden — bg reconnect loop started"
+-                    );
+                 }
+ 
+                 refreshes.request(RefreshKind::Device);
+@@ -192,6 +183,7 @@
+     // Subscribe and start draining each stream immediately; do not leave an
+     // existing stream idle while awaiting another subscription on the same bus.
+     for added in [true, false] {
++        let panel_visible = panel_visible.clone();
+         let state = Rc::clone(&state);
+         let wifi_tab = wifi_tab.clone();
+         let refreshes = Rc::clone(&refreshes);
+@@ -218,7 +210,7 @@
+             };
+ 
+             let request_refresh = || {
+-                if wifi_tab.is_active() {
++                if panel_visible.load(Ordering::Relaxed) && wifi_tab.is_active() {
+                     refreshes.request(RefreshKind::Networks);
+                 }
+             };
+--- a/src/dbus/test_support.rs
++++ b/src/dbus/test_support.rs
+@@ -274,6 +274,11 @@
+     #[zbus(property)]
+     fn device_type(&self) -> u32 {
+         2
++    }
++
++    #[zbus(property)]
++    fn state(&self) -> u32 {
++        30
+     }
+ 
+     #[zbus(property)]
+@@ -470,6 +475,16 @@
+     }
+ 
+     #[test]
++    fn reads_disconnected_device_state() -> TestResult<()> {
++        zbus::block_on(async {
++            let fake = FakeNetworkManager::start().await?;
++            let wifi = WifiManager::from_connection(fake.client_connection()).await?;
++            assert!(wifi.is_disconnected().await?);
++            Ok(())
++        })
++    }
++
++    #[test]
+     fn serves_a_stable_network_snapshot() -> TestResult<()> {
+         zbus::block_on(async {
+             let fake = FakeNetworkManager::start().await?;

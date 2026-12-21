@@ -259,11 +259,11 @@
         "utils": "utils"
       },
       "locked": {
-        "lastModified": 1788707940,
-        "narHash": "sha256-UB5k2SQmnEypJY26ro66rHLT1EYVFd3L76/VabBgFhM=",
+        "lastModified": 1797267049,
+        "narHash": "sha256-ULVTYq5gZttf0dXmxdJRTc5mlILQnK+8fVyf/QpRTho=",
         "owner": "Vijay-papanaboina",
         "repo": "wifi-manager",
-        "rev": "aad8b31b493c50d3efc7d69e2e99a77d8b902d78",
+        "rev": "bfe3ab50d3d8b3a34bc51a9de07b4f4ef4d02692",
         "type": "github"
       },
       "original": {
