@@ -3,6 +3,8 @@ vim.opt.number = true
 vim.opt.relativenumber = true
 vim.opt.title = true
 vim.opt.splitright = true
+vim.opt.ignorecase = true
+vim.opt.smartcase = false
 
 vim.opt.expandtab = true
 vim.opt.shiftwidth = 4

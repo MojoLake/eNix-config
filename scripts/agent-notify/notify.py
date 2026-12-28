@@ -2,6 +2,7 @@
 import json
 import hashlib
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -131,8 +132,82 @@ def terminal_context():
     return None
 
 
+def t3_desktop_pid():
+    """Find the desktop owning this provider, including Electron's server child."""
+    result = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,comm="],
+                            capture_output=True, text=True, timeout=2, check=True)
+    processes = {}
+    for line in result.stdout.splitlines():
+        fields = line.strip().split(None, 2)
+        if len(fields) == 3:
+            processes[int(fields[0])] = (int(fields[1]), fields[2])
+    pid, desktop = os.getppid(), None
+    for _ in range(40):
+        if pid not in processes:
+            break
+        parent, command = processes[pid]
+        if ".app/Contents/MacOS/" in command and Path(command).name in ("Electron", "T3 Code", "T3 Code (Beta)"):
+            desktop = pid
+        if parent == pid:
+            break
+        pid = parent
+    return desktop
+
+
+def t3_context(agent=None, event=None):
+    """T3 passes its own thread ID to providers, distinct from their session IDs."""
+    directory = Path(os.environ.get("T3CODE_HOME") or HOME / ".t3")
+    thread_id = os.environ.get("T3CODE_THREAD_ID")
+    # Codex's shared app-server does not pass tool-call environment variables
+    # to its completion hook. Resolve the provider ID through T3's persisted map.
+    native_id = (event or {}).get("thread-id") or (event or {}).get("session_id")
+    subagent = False
+    if thread_id or (native_id and agent):
+        try:
+            database = directory / "userdata/statev2.sqlite"
+            connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.2)
+            try:
+                if native_id and agent:
+                    provider = {"claude": "claudeAgent"}.get(agent, agent)
+                    rows = connection.execute(
+                        "SELECT DISTINCT thread_id FROM orchestration_v2_projection_provider_threads "
+                        "WHERE provider = ? AND json_extract(payload_json, '$.nativeThreadRef.nativeId') = ?",
+                        (provider, native_id),
+                    ).fetchall()
+                    if len(rows) == 1:
+                        thread_id = rows[0][0]
+                if thread_id:
+                    row = connection.execute(
+                        "SELECT json_extract(payload_json, '$.lineage.relationshipToParent') "
+                        "FROM orchestration_v2_projection_threads WHERE thread_id = ?",
+                        (thread_id,),
+                    ).fetchone()
+                    subagent = row is not None and row[0] == "subagent"
+            finally:
+                connection.close()
+        except (sqlite3.Error, ValueError):
+            pass
+    if not thread_id:
+        return None
+    result = {"threadID": thread_id}
+    # Keep known delegated tasks silent even if T3 metadata is unavailable.
+    if subagent or thread_id.startswith("thread:delegated-task:"):
+        result["subagent"] = True
+    try:
+        environment_id = (directory / "userdata/environment-id").read_text().strip()
+        if all(re.fullmatch(r"[a-fA-F0-9-]+", value) for value in (environment_id, thread_id)):
+            result["url"] = f"t3code://threads/{environment_id}/{thread_id}"
+    except OSError:
+        pass
+    # Keep the origin even if the link is unavailable: never fall back to Codex.
+    return result
+
+
 def payload(agent, event):
     session = event.get("thread-id") or event.get("session_id") or event.get("cwd") or "manual"
+    t3 = t3_context(agent, event)
+    if t3:
+        t3["desktopPID"] = t3_desktop_pid()
     return {
         "id": hashlib.sha256(f"{agent}:{session}".encode()).hexdigest()[:32],
         "agent": agent,
@@ -140,6 +215,7 @@ def payload(agent, event):
         "sessionTitle": session_title(agent, event),
         "threadID": event.get("thread-id") if agent == "codex" else None,
         "terminal": terminal_context(),
+        "t3": t3,
     }
 
 
@@ -183,7 +259,10 @@ def main():
     if agent == "codex" and not capture:
         if event.get("type") != "agent-turn-complete" or not codex_should_notify(event.get("thread-id")):
             return
-    send_to_hammerspoon(payload(agent, event), capture=capture)
+    data = payload(agent, event)
+    if (data.get("t3") or {}).get("subagent"):
+        return
+    send_to_hammerspoon(data, capture=capture)
 
 
 if __name__ == "__main__":

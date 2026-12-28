@@ -54,7 +54,7 @@ final class Runtime {
         try write(encoder.encode(state), to: path("learning.json"))
     }
 
-    func apply(policy: Policy, state: GuardState, enabled: Bool = true) throws {
+    func apply(policy: Policy, state: GuardState, enabled: Bool = true, now: Double = Date().timeIntervalSince1970) throws {
         var st = stat()
         guard lstat(hostsPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
             throw GuardError("Hosts must be a regular file; refusing to replace a symlink or missing file.")
@@ -75,6 +75,9 @@ final class Runtime {
             try run("/usr/bin/killall", ["-HUP", "mDNSResponder"])
         }
         pendingDNS = false
+        // Only publish after hosts enforcement succeeds. No reasons or learning data.
+        let browser = BrowserState(policy: policy, state: state, enabled: enabled, now: now)
+        try write(encoder.encode(browser), to: path("browser-state.json"), mode: 0o644)
     }
 
     func tick(now: Double = Date().timeIntervalSince1970, elapsed: Double? = nil) throws {
@@ -84,7 +87,7 @@ final class Runtime {
             let hadGrants = !state.grants.isEmpty
             state.advance(now: now, elapsed: elapsed ?? max(0, now - state.observedAt), policy: policy)
             if hadGrants { try save(state) }
-            try apply(policy: policy, state: state)
+            try apply(policy: policy, state: state, now: now)
         }
     }
 
@@ -99,6 +102,42 @@ final class Runtime {
         try data.withUnsafeBytes { raw in
             guard Darwin.write(fd, raw.baseAddress, raw.count) == raw.count else { throw GuardError("Cannot append request log.") }
         }
+    }
+}
+
+struct BrowserState: Codable {
+    var version = 1
+    var enabled: Bool
+    var generatedAt: Double
+    var sites: [String: [String]]
+    var expires: [String: Double]
+
+    init(policy: Policy, state: GuardState, enabled: Bool, now: Double) {
+        self.enabled = enabled
+        generatedAt = now
+        sites = policy.sites
+        expires = state.grants.mapValues { min($0.expires, state.observedAt + $0.remaining) }
+    }
+}
+
+// Chrome launches this as the logged-in user. It only reads the public status file;
+// it cannot grant exceptions or read root-only logs/state. stdout is protocol only.
+func browserBridge(path: String) throws {
+    signal(SIGPIPE, SIG_IGN)
+    while true {
+        let data: Data
+        if let snapshot = try? Data(contentsOf: URL(fileURLWithPath: path)),
+           snapshot.count < 256 * 1024,
+           (try? JSONDecoder().decode(BrowserState.self, from: snapshot)) != nil {
+            data = snapshot
+        } else {
+            data = Data(#"{"version":1,"unavailable":true}"#.utf8)
+        }
+        var length = UInt32(data.count) // Native byte order, as required by Chrome.
+        var message = withUnsafeBytes(of: &length) { Data($0) }
+        message.append(data)
+        try FileHandle.standardOutput.write(contentsOf: message)
+        Thread.sleep(forTimeInterval: 1)
     }
 }
 

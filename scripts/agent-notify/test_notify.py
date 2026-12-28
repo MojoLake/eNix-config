@@ -26,6 +26,104 @@ notify = load("notify")
 
 
 class NotificationsTest(unittest.TestCase):
+    def setUp(self):
+        environment = patch.dict(notify.os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        notify.os.environ.pop("T3CODE_THREAD_ID", None)
+
+    def test_t3_desktop_uses_outermost_electron_ancestor(self):
+        result = type("Result", (), {"stdout": "10 20 /bin/codex\n20 30 /Applications/Electron.app/Contents/MacOS/Electron\n30 1 /Applications/Electron.app/Contents/MacOS/Electron\n"})()
+        with patch.object(notify.os, "getppid", return_value=10), patch.object(notify.subprocess, "run", return_value=result):
+            self.assertEqual(notify.t3_desktop_pid(), 30)
+
+    def test_t3_completion_without_tool_environment(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(notify.os.environ, {"T3CODE_HOME": temporary}):
+            directory = Path(temporary) / "userdata"
+            directory.mkdir()
+            (directory / "environment-id").write_text("def-456")
+            with closing(sqlite3.connect(directory / "statev2.sqlite")) as connection:
+                connection.execute("CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, provider TEXT, payload_json TEXT)")
+                for agent in ("codex", "claude"):
+                    connection.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)",
+                        ("abc-123", "claudeAgent" if agent == "claude" else agent, json.dumps({"nativeThreadRef": {"nativeId": agent + "-session"}})))
+                connection.commit()
+            for agent in ("codex", "claude"):
+                event = {"thread-id" if agent == "codex" else "session_id": agent + "-session"}
+                self.assertEqual(notify.t3_context(agent, event)["url"], "t3code://threads/def-456/abc-123")
+            self.assertIsNone(notify.t3_context("codex", {"thread-id": "standalone"}))
+
+    def test_t3_children_are_silent_but_roots_and_forks_notify(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(notify.os.environ, {
+            "T3CODE_HOME": temporary, "CODEX_THREAD_ID": "",
+        }):
+            directory = Path(temporary) / "userdata"
+            directory.mkdir()
+            with closing(sqlite3.connect(directory / "statev2.sqlite")) as db, db:
+                db.execute("CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, provider TEXT, payload_json TEXT)")
+                db.execute("CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, payload_json TEXT)")
+                for name, lineage in [("root", None),
+                                      ("child", {"parentThreadId": "root", "relationshipToParent": "subagent"}),
+                                      ("fork", {"parentThreadId": "root", "relationshipToParent": "fork"})]:
+                    db.execute("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?)",
+                               (name, json.dumps({"lineage": lineage})))
+                    for provider in ("claudeAgent", "codex"):
+                        db.execute("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?)",
+                                   (name, provider, json.dumps({"nativeThreadRef": {"nativeId": name + "-session"}})))
+            for agent in ("claude", "codex"):
+                for name in ("root", "child", "fork"):
+                    for capture in (False, True):
+                        for use_environment in (False, True):
+                            with self.subTest(agent=agent, name=name, capture=capture, env=use_environment):
+                                event = {"type": "agent-turn-complete",
+                                         "thread-id" if agent == "codex" else "session_id": name + "-session"}
+                                raw = json.dumps(event)
+                                argv = ["notify.py"] + (["capture"] if capture else []) + [agent, raw]
+                                with patch.dict(notify.os.environ), \
+                                     patch.object(notify.sys, "argv", argv), \
+                                     patch.object(notify.sys, "stdin", io.StringIO(raw)), \
+                                     patch.object(notify, "codex_should_notify", return_value=True), \
+                                     patch.object(notify, "forward_codex") as forward, \
+                                     patch.object(notify, "terminal_context", return_value=None), \
+                                     patch.object(notify, "t3_desktop_pid", return_value=None), \
+                                     patch.object(notify, "send_to_hammerspoon") as send:
+                                    if use_environment:
+                                        notify.os.environ["T3CODE_THREAD_ID"] = name
+                                        # Exercise lineage lookup without a provider session ID.
+                                        event.pop("thread-id" if agent == "codex" else "session_id")
+                                        raw = json.dumps(event)
+                                        notify.sys.argv[-1] = raw
+                                        notify.sys.stdin = io.StringIO(raw)
+                                    notify.main()
+                                    self.assertEqual(send.call_count, int(name != "child"))
+                                    if agent == "codex" and not capture:
+                                        forward.assert_called_once_with(raw)
+                                    else:
+                                        forward.assert_not_called()
+
+    def test_t3_unavailable_metadata_keeps_known_delegates_silent(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(notify.os.environ, {"T3CODE_HOME": temporary}):
+            for thread_id, child in [("thread:delegated-task:example", True), ("root", False)]:
+                with patch.dict(notify.os.environ, {"T3CODE_THREAD_ID": thread_id}):
+                    self.assertEqual(bool(notify.t3_context().get("subagent")), child)
+
+    def test_t3_link_uses_t3_thread_and_environment(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(notify.os.environ, {
+            "T3CODE_HOME": temporary, "T3CODE_THREAD_ID": "abc-123",
+        }), patch.object(notify, "terminal_context", return_value=None):
+            directory = Path(temporary) / "userdata"
+            directory.mkdir()
+            (directory / "environment-id").write_text("def-456\n")
+            for agent in ("codex", "claude"):
+                data = notify.payload(agent, {"thread-id": "provider-id"})
+                self.assertEqual(data["t3"]["url"], "t3code://threads/def-456/abc-123")
+            (directory / "environment-id").unlink()
+            self.assertEqual(notify.t3_context(), {"threadID": "abc-123"})
+            (directory / "environment-id").write_text("invalid/path")
+            self.assertNotIn("url", notify.t3_context())
+        notify.os.environ.pop("T3CODE_THREAD_ID", None)
+        self.assertIsNone(notify.t3_context())
+
     def test_desktop_wrapper_cannot_forward_back_to_our_hook(self):
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)

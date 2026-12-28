@@ -87,3 +87,6 @@ buddyNotifications = dofile(os.getenv("HOME") .. "/eNix-config/scripts/buddy/not
 -- Match Linux's Mod+N / Mod+Shift+N for the agent notification queue.
 agentNotifications = dofile(os.getenv("HOME") .. "/eNix-config/scripts/agent-notify/notifications.lua")
 agentNotifications.bind()
+
+-- During focus time, Slack opens only with a DM/mention badge. See docs/slack-gate.md.
+slackGate = dofile(os.getenv("HOME") .. "/eNix-config/scripts/slack-gate/slack_gate.lua").start()

@@ -25,7 +25,17 @@ in
 {
   imports = [ ./focusguard.nix ./buddy.nix ./agent-notifications.nix ];
 
+  # Keep the default contexts available alongside the separate staging config.
+  home.sessionVariables.KUBECONFIG =
+    "${config.home.homeDirectory}/.kube/config:"
+    + "${config.home.homeDirectory}/.kube/configs/llm-inference-staging-euc1.yaml";
+
   targets.darwin.defaults."com.apple.menuextra.clock".ShowSeconds = true;
+
+  targets.darwin.defaults.NSGlobalDomain = {
+    KeyRepeat = 2; # Lower = faster repetition.
+    InitialKeyRepeat = 15; # Lower = shorter initial delay.
+  };
 
   # Enable flakes for this user without touching the system nix.conf.
   xdg.configFile."nix/nix.conf".text = ''
@@ -33,12 +43,20 @@ in
   '';
 
   home.packages = [
+    unstablePkgs.t3code
+
     # Stable ols pulls in an LLVM 18 that isn't cached and fails to build on macOS.
     unstablePkgs.ols
 
     # Tiling window manager; not in stable nixpkgs yet.
     unstablePkgs.omniwm
     hammerspoon
+
+    # Go work (verda-cli, verdacloud-sdk-go); their Makefiles pin the exact toolchain via GOTOOLCHAIN.
+    pkgs.go
+    # goimports, run by the repos' pre-commit hooks.
+    pkgs.gotools
+    pkgs.pre-commit
   ];
 
   # Desktop modifier exceptions; the Command/Option swap remains in macOS settings.
@@ -70,33 +88,6 @@ in
       contents.user.email = "elias.simojoki@verda.com";
     }
   ];
-
-  # Pi: Verda's internal inference gateway (VPN required). The key lives in a
-  # user-only file outside the store; pi runs the `!` command to read it.
-  home.file.".pi/agent/models.json".text = builtins.toJSON {
-    providers.verda = {
-      name = "Verda";
-      baseUrl = "https://inference.verda.com/v1";
-      api = "openai-completions";
-      apiKey = "!cat ${config.home.homeDirectory}/.config/verda/inference-api-key";
-      authHeader = true;
-      compat.supportsDeveloperRole = false;
-      models = [
-        {
-          id = "kimi-k3";
-          name = "Kimi K3 (Verda)";
-          # Returns reasoning_content alongside the answer.
-          reasoning = true;
-          input = [ "text" ];
-          # The gateway rejects max_tokens above 1048576.
-          contextWindow = 1048576;
-          # Leave room for reasoning tokens, which share the output budget.
-          maxTokens = 32768;
-          cost = { input = 0; output = 0; cacheRead = 0; cacheWrite = 0; };
-        }
-      ];
-    };
-  };
 
   programs.zsh.shellAliases = {
     hms = "home-manager switch --flake ~/eNix-config#eliassimojoki";

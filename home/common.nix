@@ -3,6 +3,17 @@
 { config, lib, pkgs, unstablePkgs, ... }:
 
 let
+  kindlePython = pkgs.python3.withPackages (ps:
+    lib.optionals pkgs.stdenv.isDarwin [ ps.keyring ]);
+
+  kindleMail = pkgs.writeShellApplication {
+    name = "kindle-mail";
+    runtimeInputs = lib.optionals pkgs.stdenv.isLinux [ pkgs.libsecret ];
+    text = ''
+      exec ${kindlePython}/bin/python3 ${../scripts/kindle-mail.py} "$@"
+    '';
+  };
+
   # Stable Anki needs a QtWebEngine that isn't cached and fails to build on macOS,
   # so the Mac uses unstable. There, anki-mac-helper declares version 26.08 but its
   # metadata says 0.1.1, which fails nixpkgs' metadata check; skip that check.
@@ -111,6 +122,7 @@ in
     jq
 
     tree
+    bat
 
     kubectl
     k9s
@@ -119,6 +131,7 @@ in
 
     ankiDesktop
     ankiCard
+    kindleMail
 
     unstablePkgs.spotify-player
 
@@ -132,13 +145,13 @@ in
   # Codex reads ~/.agents/skills and Claude Code reads ~/.claude/skills;
   # both get the same skills from the repo.
   home.file = {
-    # Pi resolves the environment variable at runtime; no secret enters the store.
+    # Keep one models.json definition: multiple .text values concatenate, not merge.
+    # Credentials live in Pi's private ~/.pi/agent/auth.json, outside the store.
     ".pi/agent/models.json".text = builtins.toJSON {
       providers.verda = {
         name = "Verda";
         baseUrl = "https://inference.verda.com/v1";
         api = "openai-completions";
-        apiKey = "$VERDA_INFERENCE_DEEPSEEK_4_1_FLASH_API_KEY";
         authHeader = true;
         models = [ {
           id = "deepseek-4-1-flash-1017";
@@ -146,6 +159,8 @@ in
           reasoning = true;
           input = [ "text" "image" ];
           contextWindow = 1048576;
+          # Reasoning and the final answer share this output budget.
+          maxTokens = 32768;
           thinkingLevelMap = {
             off = "none";
             minimal = null;
@@ -158,6 +173,7 @@ in
             supportsDeveloperRole = false;
             supportsReasoningEffort = true;
             thinkingFormat = "openai";
+            maxTokensField = "max_tokens";
           };
         } ];
       };
@@ -197,6 +213,19 @@ in
         base_url = "https://inference.verda.com/v1";
         env_key = "VERDA_INFERENCE_DEEPSEEK_4_1_FLASH_API_KEY";
         wire_api = "responses";
+      };
+      mcp_servers.kindle_mail = {
+        command = "${kindleMail}/bin/kindle-mail";
+        args = [ "mcp" ];
+        enabled = true;
+        required = false;
+        enabled_tools = [
+          "check_kindle_mail_setup"
+          "preview_kindle_delivery"
+          "send_to_kindle"
+        ];
+        default_tools_approval_mode = "writes";
+        tools.send_to_kindle.approval_mode = "prompt";
       };
     };
   };
@@ -336,6 +365,7 @@ in
     ];
 
     shellAliases = {
+      k = "kubectl";
       copy = if pkgs.stdenv.isDarwin then "/usr/bin/pbcopy" else "${pkgs.wl-clipboard}/bin/wl-copy";
       com = "g++ -Wall -fsanitize=address";
       vi = "nvim";

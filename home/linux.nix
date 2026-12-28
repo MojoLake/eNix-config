@@ -2,18 +2,6 @@
 # Linux-only services. Shared config lives in ./common.nix.
 { config, pkgs, wifiManager, ... }:
 
-let
-  kindleMail = pkgs.writeShellApplication {
-    name = "kindle-mail";
-    runtimeInputs = [
-      pkgs.libsecret
-      pkgs.python3
-    ];
-    text = ''
-      exec ${pkgs.python3}/bin/python3 ${../scripts/kindle-mail.py} "$@"
-    '';
-  };
-in
 {
   home.packages = with pkgs; [
     (pkgs.callPackage ../pkgs/anvi.nix { })
@@ -32,8 +20,6 @@ in
 
     usbutils
     v4l-utils
-
-    kindleMail
 
     # For screenshots to clipboard
     grim
@@ -81,21 +67,6 @@ in
         source = ../scripts/touchpad-toggle;
         executable = true;
     };
-  };
-
-  programs.codex.settings.mcp_servers.kindle_mail = {
-    command = "${kindleMail}/bin/kindle-mail";
-    args = [ "mcp" ];
-    enabled = true;
-    required = false;
-    enabled_tools = [
-      "check_kindle_mail_setup"
-      "preview_kindle_delivery"
-      "send_to_kindle"
-    ];
-    default_tools_approval_mode = "writes";
-
-    tools.send_to_kindle.approval_mode = "prompt";
   };
 
   programs.ghostty = {

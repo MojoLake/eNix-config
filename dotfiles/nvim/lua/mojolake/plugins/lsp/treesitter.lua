@@ -7,6 +7,7 @@ return {
           ensure_installed = {
             "c",
             "cpp",
+            "rust",
             "javascript",
             "typescript",
             "tsx",

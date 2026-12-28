@@ -23,7 +23,7 @@ from typing import Any
 
 
 SERVER_NAME = "kindle-mail"
-SERVER_VERSION = "3.0.0"
+SERVER_VERSION = "3.1.0"
 DEFAULT_FROM_EMAIL = "documents@kindle.elias.simojoki.dev"
 DEFAULT_MAX_BYTES = 18 * 1024 * 1024
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
@@ -70,7 +70,7 @@ def load_config(path: Path | None = None) -> dict[str, Any]:
     path = path or config_path()
     if not path.is_file():
         raise KindleMailError(
-            f"configuration is missing at {path}; run `kindle-mail setup`"
+            f"configuration is missing at {path}; run `kindle-mail setup-resend`"
         )
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -225,12 +225,42 @@ def secret_tool(*args: str, input_value: str | None = None) -> subprocess.Comple
         raise KindleMailError(f"cannot access Secret Service: {exc}") from exc
 
 
+def credential_store_name() -> str:
+    return "macOS Keychain" if sys.platform == "darwin" else "Secret Service"
+
+
+def macos_secret(from_email: str, password: str | None = None) -> str | None:
+    # Select the native backend explicitly; never fall back to a plaintext store.
+    # Its Security.framework calls also keep the key out of process arguments.
+    try:
+        from keyring.backends.macOS import Keyring
+        from keyring.errors import KeyringError
+    except ImportError as exc:
+        raise KindleMailError(
+            "macOS Keychain support is unavailable; use the Nix-installed kindle-mail"
+        ) from exc
+    try:
+        keychain = Keyring()
+        if password is None:
+            return keychain.get_password(RESEND_SECRET_SERVICE, from_email)
+        keychain.set_password(RESEND_SECRET_SERVICE, from_email, password)
+    except KeyringError as exc:
+        # Do not include provider exception text that might contain credentials.
+        raise KindleMailError(
+            "cannot access macOS Keychain; unlock your login keychain and allow access"
+        ) from exc
+    return None
+
+
 def load_resend_api_key(from_email: str) -> str:
-    completed = secret_tool(
-        "lookup", "service", RESEND_SECRET_SERVICE, "account", from_email
-    )
-    api_key = completed.stdout.strip()
-    if completed.returncode != 0 or not api_key:
+    if sys.platform == "darwin":
+        api_key = (macos_secret(from_email) or "").strip()
+    else:
+        completed = secret_tool(
+            "lookup", "service", RESEND_SECRET_SERVICE, "account", from_email
+        )
+        api_key = completed.stdout.strip() if completed.returncode == 0 else ""
+    if not api_key:
         raise KindleMailError(
             "Resend API key is missing; run `kindle-mail setup-resend`"
         )
@@ -245,6 +275,9 @@ def store_resend_api_key(from_email: str, api_key: str) -> None:
     api_key = api_key.strip()
     if not api_key.startswith("re_") or any(char.isspace() for char in api_key):
         raise KindleMailError("Resend API key must be a single value beginning with `re_`")
+    if sys.platform == "darwin":
+        macos_secret(from_email, api_key)
+        return
     completed = secret_tool(
         "store",
         f"--label=Kindle mail Resend API key ({from_email})",
@@ -581,18 +614,18 @@ def configure_resend(args: argparse.Namespace) -> int:
         "max_attachment_bytes": args.max_bytes,
     }
     api_key = getpass.getpass(
-        f"Resend API key for {cfg['from_email']} (stored in Secret Service): "
+        f"Resend API key for {cfg['from_email']} (stored in {credential_store_name()}): "
     )
     store_resend_api_key(cfg["from_email"], api_key)
     write_config(cfg)
-    if isinstance(existing_from, str):
+    if sys.platform != "darwin" and isinstance(existing_from, str):
         secret_tool(
             "clear", "service", "kindle-mail-oauth", "account", existing_from
         )
         secret_tool(
             "clear", "service", "kindle-mail-smtp", "account", existing_from
         )
-    print("Stored the Resend API key in Secret Service.")
+    print(f"Stored the Resend API key in {credential_store_name()}.")
     return 0
 
 

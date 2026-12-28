@@ -2,30 +2,39 @@
 
 A small native macOS website blocker. Policy lives in `home/focusguard.nix`;
 the installed root service maintains `/etc/hosts`. No Rosetta, account, cloud,
-browser extension, or subscription is needed for blocking or offline learning.
+browser extension, or subscription is needed for hostname blocking or offline learning.
+An optional local Chrome extension also removes already-loaded content when a break ends.
 Online tutoring uses your signed-in Codex CLI account and its usage allowance.
 The interface is a terminal command.
 
 ## Current policy
 
 - YouTube, LinkedIn, and X (including the configured mobile/alternate hostnames).
-- Unblocking one service requires a completed interactive tutoring session and a
-  reason. Sessions usually take 5–10 minutes, with 1–3 problems and at most two
+- Unblocking one or more services requires a completed interactive tutoring session and a
+  reason. Sessions usually take 5–10 minutes, with 1–2 problems and at most two
   evaluated attempts per problem. There is no perfect-score requirement or timer
   that forces you to wait.
-- Eight connected lessons cover KV-cache reuse, shapes, byte counts, GQA,
-  bandwidth, capacity, offloading and debugging. Each session includes a new
-  application problem. A preceding-topic probe is included only when its latest
-  explanation did not demonstrate understanding. Retrying a lesson skips its explanation if
-  you already demonstrated understanding, focusing on the remaining gap.
-  Retries rotate to an alternate problem when available. Every explanation and
-  application has an alternate question with its own reference and rubric.
-  Queued redundant questions in older saved sessions are skipped on resume;
-  attempted questions and all previous evidence are retained.
+- Eighteen lessons cover batching, scheduling, tensor/pipeline parallelism,
+  collectives, network costs, kernel memory access, asynchronous transfers,
+  latency/goodput measurement and KV cache. Exercises mix explanations, short toy
+  code-reading/debugging scenarios and occasional arithmetic. Every explanation
+  and application has an alternate question with its own reference and rubric.
+- Completed sessions rotate to the least recently practiced eligible topic,
+  preferring a different topic family. This also applies after unsuccessful
+  answers and offline self-checks: gaps return later instead of forcing an
+  immediate retry. KV arithmetic is allowed in at most one of any five new
+  sessions; the four most recent sessions, including legacy arithmetic recall,
+  determine its cooldown. `/skip` alternatives stay within the same lesson's
+  classification. Unrelated prerequisite probes are no longer added.
+- Previously understood explanations are skipped when a topic returns; an
+  application is still required. On the first study session after upgrading from
+  the KV-only curriculum, pending old work is archived as deferred, with all
+  answers retained and no completion credit. New-curriculum sessions resume
+  normally. Existing understanding evidence and counters are preserved.
 - Online feedback evaluates your reasoning before giving a small hint. After two
   unsuccessful attempts, a reference explanation and your own reflection finish
-  the problem. An application answer that demonstrates understanding advances the
-  curriculum, including after clarification or a hint. Minor omissions and an
+  the problem. An application answer can demonstrate understanding even after
+  clarification or a hint. Topic rotation does not depend on that assessment. Minor omissions and an
   obvious unfinished arithmetic step do not require ritual restatement; substantive
   conceptual gaps still get feedback. Independent and assisted evidence remain distinct.
   Feedback also answers questions embedded in your response and can refer to
@@ -36,14 +45,15 @@ The interface is a terminal command.
   provisional exercise evidence, not a claim of perfect understanding.
 - Offline mode asks you to attempt the same problems before showing references
   for self-check. Network, authentication, timeout or invalid-response errors fall
-  back to this mode without losing the answer. Offline sessions do not advance
-  the curriculum automatically.
+  back to this mode without losing the answer. Offline completion rotates topics
+  but never awards understanding or independent-answer credit.
 - The legacy typing challenge remains available. Thirty passages cover KV cache, cache offloading, GPU
   performance, scheduling, parallelism and networks, and measurement and operations.
 - Legacy passages are shuffled without repeats until the set is complete. Each passage
   has two recall questions, alternating on later visits.
 - Default exception: 20 minutes; maximum: 30 minutes.
-- Other services remain blocked during the exception.
+- Comma-separated services share one wall-clock window and expire together; time
+  runs even when neither site is in use. Other services remain blocked.
 - Exceptions expire automatically and survive service restarts. Sleep counts
   toward the expiry; rolling the clock backwards closes exceptions.
 - The reason is recorded locally, not assessed by AI.
@@ -65,6 +75,8 @@ tracked, the usual `home-manager switch --flake .#eliassimojoki` works too.
 `focusguard install` compiles the Swift source using Apple's command-line tools
 (`xcrun swiftc`), signs the executable locally, and requests `sudo` to install it.
 This builds natively for the current Mac; the compiler itself is not pinned by Nix.
+It also prepares the Chrome extension for the current user and registers its
+read-only native messaging bridge system-wide. See Chrome setup below to load it once.
 Home Manager installs the command and references the policy/source, but **does not
 activate or update the privileged service automatically**. After changing policy,
 rebuild Home Manager and run `focusguard install` again. Reinstallation closes
@@ -83,6 +95,7 @@ An activation failure attempts to restore the previous files and service.
 focusguard unlock youtube       # defaults to 20 minutes
 focusguard unlock linkedin 10
 focusguard unlock x 5
+focusguard unlock linkedin,x 10 # one session, both sites for the same 10-minute window
 focusguard unlock youtube --offline
 focusguard learn                # tutoring without any website exception
 focusguard learn --offline      # question-first self-check, no model calls
@@ -92,6 +105,14 @@ focusguard status
 focusguard lock youtube         # end one exception early
 focusguard lock                 # end all exceptions
 ```
+
+Multiple sites need only one learning session and one reason. The whole request
+is rejected if any selected site is unknown, repeated, or already unlocked; an
+existing exception cannot be extended this way. `focusguard lock` closes both,
+or `focusguard lock x` closes just X without changing LinkedIn's deadline.
+The same comma-separated syntax works with `unlock-typing`.
+To enable this feature, update both the Home Manager wrapper and the privileged
+service using the install steps above.
 
 `learn` and `progress` do not use administrator authentication. `unlock` checks the
 installed blocker and requested exception first, runs the tutor as your normal
@@ -126,9 +147,15 @@ sent through your Codex account. `--offline` makes no model calls.
 
 `~/learning/learner/mastery.md` remains the source of truth; this prototype does
 not edit it or invent implementation/application mastery from a chat answer.
-Session JSON provides evidence for a future learning-session review. Anki remains
-the only spaced-review scheduler; the prerequisite probe is curriculum continuity.
-After the eight lessons, the curriculum cycles for further practice.
+Session JSON provides evidence for a future learning-session review. Topics return
+for further practice; the rotation is separate from evidence of understanding.
+Anki remains the spaced-review scheduler.
+
+For tutor-only changes, rebuild/activate Home Manager to update the command's
+bundled Python source and curriculum. No privileged `focusguard install` or daemon
+restart is needed. Until activation, the installed command still uses the previous
+Nix store copy. The checkout command below uses the new tutor immediately and
+shares the normal saved progress.
 
 To try the tutor directly from the checkout before installing the updated wrapper:
 
@@ -204,6 +231,85 @@ Files under `/Library/Application Support/FocusGuard/`:
 - `requests.jsonl`: reasons and durations (root-only).
 - `hosts.before-install`: initial backup (root-only).
 - `service.log`: daemon errors.
+- `browser-state.json`: public, root-owned block status and deadlines, refreshed
+  every two seconds after successful hosts enforcement. Contains no reasons,
+  tutoring history, or browsing URLs.
+
+## Chrome setup
+
+After running the updated `focusguard install`, open `chrome://extensions`, enable
+**Developer mode**, choose **Load unpacked**, and select:
+
+```text
+~/Library/Application Support/FocusGuard/ChromeExtension
+```
+
+In Chrome's folder picker, press Cmd-Shift-G to paste this path. Pin FocusGuard if
+you want quick access to the connection status and remaining break time. Load it
+in each Chrome profile you use; enable **Allow in Incognito** if you use incognito.
+After updating the extension files, click **Reload** on its extensions-page card.
+Keep the extension directory in place. Its bundled public key gives it a stable ID.
+
+If the service installed but Chrome setup failed, repair just the connection with:
+
+```sh
+bash ~/eNix-config/scripts/focusguard/install-browser.sh
+```
+
+This requests administrator authentication only to install the root-owned bridge
+and registration; it does not rebuild or restart the service or close active breaks.
+Chrome's documented system-wide registration location is
+`/Library/Google/Chrome/NativeMessagingHosts/local.focusguard.browser.json`.
+The bridge is `/Library/Application Support/FocusGuard/chrome-bridge` and runs as
+the Chrome user. Setup does not access Chrome's profile folder, which macOS App
+Data Protection can deny even when ordinary filesystem permissions allow access.
+
+To install an implementation directly from this checkout while retaining the
+currently installed policy (without activating other Home Manager changes):
+
+```sh
+bash ~/eNix-config/scripts/focusguard/install.sh \
+  ~/eNix-config/scripts/focusguard \
+  '/Library/Application Support/FocusGuard/policy.json'
+```
+
+This still requests administrator authentication and closes existing exceptions.
+Until Home Manager is rebuilt, its `focusguard install` wrapper points to the older
+source; use the checkout command above for reinstalls in the meantime.
+
+The extension connects through Chrome native messaging to an unprivileged process
+that reads only `browser-state.json`. It cannot unlock sites or read private logs.
+Host permissions are limited to the configured domains; it does not request the
+global `tabs` permission, send URLs to FocusGuard, or contact a server.
+
+When a break expires, matching tabs navigate to a local “Time’s up” page. Their
+original URL is retained in that tab's fragment, allowing an explicit return after
+another unlock. The page's loaded state, scrolling position, and unsaved writing
+are not retained. Other tabs remain untouched. Existing-page sweeps and content
+scripts cover cached pages, Back/Forward, and service-worker responses; network
+redirect rules also catch new navigations. Chrome scheduling means this is a
+roughly one-second cutoff while awake, not a hard real-time guarantee.
+
+Native-host disconnection blocks immediately; a missing, invalid, mismatched-policy,
+or more than six-second-old daemon status also blocks. An exclamation-mark badge
+indicates that FocusGuard is disconnected. This can briefly close an otherwise
+valid break during service/browser startup or a stall. Sleep counts toward the
+deadline, and pages are checked again on wake/activity. If site policy changes,
+rerun the installer and reload the extension so its permissions match the policy.
+
+Validation after installation: confirm the popup says connected, unlock X, open
+two X tabs plus an unrelated tab, and let the break expire. Both X tabs should
+show the blocked page; the unrelated tab should remain unchanged. Check Back,
+reopening X, `focusguard lock x`, restarting Chrome, and sleeping past expiry.
+Automated tests simulate browser events and clocks; this live Chrome check is
+still required to verify installed browser behavior.
+
+`focusguard uninstall` publishes a disabled status so the extension removes its
+rules. To remove the extension itself, use **Remove** in `chrome://extensions`;
+its files can then be removed from `~/Library/Application Support/FocusGuard/`.
+The root-owned registration at
+`/Library/Google/Chrome/NativeMessagingHosts/local.focusguard.browser.json` and bridge
+at `/Library/Application Support/FocusGuard/chrome-bridge` can be removed with sudo.
 
 ## Limits
 
@@ -211,8 +317,9 @@ This enforces hostname mappings, not a firewall. Existing browser connections,
 cached results, proxies, or applications that bypass the system resolver may
 continue accessing a site. Subdomains must be listed explicitly; hosts files do
 not support wildcards. It cannot allow one YouTube lecture while blocking the feed.
-Restart your browser when checking block/unblock behavior. This version has no
-menu-bar UI or browser integration.
+The optional Chrome extension addresses already-loaded browser content; other
+browsers and native applications still have these limitations. Without the extension,
+restart your browser when checking block/unblock behavior. There is no menu-bar UI.
 
 Administrator access can disable the service, change policy, or uninstall it.
 The internal `unlock-tutored` administrator command trusts the local wrapper's
@@ -269,9 +376,17 @@ passage, narrow-terminal wrapping, and terminal restoration. A production binary
 for native architecture.
 Privileged launchd installation and browser behavior require a separate live check
 after installation; automated tests do not claim to cover them.
+Browser tests require Node.js. They cover permissions/registration, native-message
+framing and pipe closure, public status privacy, exact domain matching, expiry,
+manual lock, disconnection, stale state, simulated sleep/wake, reopen events, and
+uninstall. No real Chrome profile is changed by the tests.
 Tutor tests additionally cover progression, independent versus hinted answers,
 advancement after clarification, replacement questions without completion credit,
 exhausted alternatives, preservation of skipped attempts, retry rotation,
 bounded retries, offline and malformed-response fallback, interrupted evaluation
 and resumption, concurrent sessions, corruption preservation, numeric examples,
 and rejecting invalid sites/durations or an old installation before starting study.
+Rotation tests simulate multiple complete cycles with correct, incorrect and
+offline answers, checking topic coverage and the rolling arithmetic limit. Upgrade
+tests verify deferred transcripts, retained pending answers, unchanged evidence
+and stable resumption under the new curriculum.
