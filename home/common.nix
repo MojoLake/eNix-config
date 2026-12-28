@@ -201,6 +201,17 @@ in
     };
   };
 
+  # Both Codex and ChatGPT reach the same ecore worker and batch history.
+  programs.codex.settings.mcp_servers.eos = {
+    command = "${pkgs.openssh}/bin/ssh";
+    args = [ "-T" "-o" "BatchMode=yes" "-o" "ConnectTimeout=6" "elias@ecore" "eos-mcp" "--stdio" ];
+    enabled = true;
+    required = false;
+    tool_timeout_sec = 105;
+    default_tools_approval_mode = "writes";
+    tools.undo_anki_batch.approval_mode = "prompt";
+  };
+
   # The wrapper has no package version, so HM otherwise emits legacy YAML.
   # Merge into writable TOML to preserve settings saved by the Codex UI.
   home.file.".codex/config.toml".enable = false;

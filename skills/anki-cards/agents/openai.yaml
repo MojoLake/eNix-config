@@ -1,4 +1,10 @@
 interface:
   display_name: "Anki Cards"
-  short_description: "Safely create and inspect local Anki cards"
+  short_description: "Use ecore for shared Anki cards and guidelines"
   default_prompt: "Use $anki-cards to add these flashcards to my Anki deck."
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "eos"
+      description: "Personal Anki service and formulation guidelines on ecore"
+      transport: "stdio"
