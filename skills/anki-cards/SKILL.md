@@ -1,11 +1,11 @@
 ---
 name: anki-cards
-description: Suggest, inspect, add or undo Anki cards for Elias through ecore MCP. Use anki-card for offline and desktop-specific work.
+description: Suggest, inspect, add, edit, move or undo Anki notes and create decks for Elias through ecore MCP. Use anki-card for offline and desktop-specific work.
 ---
 
 # Anki Cards
 
-## Before suggesting or adding cards
+## Before suggesting, editing or adding cards
 
 Read `eos.get_anki_guidelines` and follow it, including the independent blind
 prompt check when subagents are available. The tool returns the deployed
@@ -24,6 +24,19 @@ Only on an explicit request to add, call `add_anki_cards` with request_id and
 1–50 notes. Each note has deck, note_type, fields and optional tags. Omit
 tags unless requested. Remote writes sync before and after the operation.
 Use the local route for an explicit no-sync request.
+
+Use `find_similar_anki_notes` for word overlap, `list_anki_tags` for tags,
+`get_anki_stats` for counts and `find_difficult_anki_cards` for lifetime lapses.
+Scope reports with an Anki query when appropriate.
+
+Write only on explicit request. Use `create_anki_deck` for a new deck,
+including nested names. Use `sync_anki` for explicit ecore sync. When
+editing existing notes, fetch the note ID and revision from search or lookup.
+Check `preview_anki_edits` before `update_anki_notes`. Supply only changed
+fields, add_tags and remove_tags. Preserve cloze numbers. A stale revision
+requires reviewing the newer note before proceeding. Use `move_anki_notes`
+to move all cards of selected notes from one normal deck to another.
+Use a fresh request_id per operation. Undo covers adds, edits and moves only.
 
 Never switch routes after a timeout or partial success. Check
 `get_anki_history` and `get_anki_status`. Retry on the same route with the
