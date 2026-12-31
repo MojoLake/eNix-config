@@ -1,10 +1,11 @@
 # Home Manager config for the NixOS laptop: niri desktop, Wayland tools and
 # Linux-only services. Shared config lives in ./common.nix.
-{ config, pkgs, wifiManager, ... }:
+{ config, pkgs, unstablePkgs, wifiManager, ... }:
 
 {
   home.packages = with pkgs; [
     (pkgs.callPackage ../pkgs/anvi.nix { })
+    unstablePkgs.obsidian-headless
 
     gcc
 
@@ -225,6 +226,25 @@
       RestartSec = 3;
     };
     Install.WantedBy = [ "graphical-session.target" ];
+  };
+
+  # The desktop app remains an editor. Only one Sync client may own eVault.
+  systemd.user.services.evault-sync = {
+    Unit = {
+      Description = "Keep eVault in sync with Obsidian while the editor is closed";
+      ConditionPathExists = "%h/.config/obsidian-headless/auth_token";
+    };
+    Service = {
+      WorkingDirectory = "%h/eVault";
+      ExecCondition = ''${pkgs.jq}/bin/jq -e ".sync == false" .obsidian/core-plugins.json'';
+      ExecStart = "${unstablePkgs.obsidian-headless}/bin/ob sync --continuous";
+      Restart = "always";
+      RestartSec = 20;
+      UMask = "0077";
+      # Normal sync output includes private filenames.
+      StandardOutput = "null";
+    };
+    Install.WantedBy = [ "default.target" ];
   };
 
   # configure niri through its own config file
