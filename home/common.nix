@@ -151,6 +151,7 @@ in
       providers.verda = {
         name = "Verda";
         baseUrl = "https://inference.verda.com/v1";
+        apiKey = "$VERDA_INFERENCE_DEEPSEEK_4_1_FLASH_API_KEY";
         api = "openai-completions";
         authHeader = true;
         models = [ {
