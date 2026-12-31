@@ -11,6 +11,18 @@
     ols
 
     brightnessctl
+    (writeShellApplication {
+      name = "brightness-osd";
+      runtimeInputs = [ brightnessctl swayosd gawk ];
+      text = ''
+        # Use the same physical scale for both linear and perceptual steps.
+        reading=$(brightnessctl --class=backlight --machine-readable "$@")
+        level=$(awk -F, '{ printf "%.6f", $3 / $5 }' <<< "$reading")
+        percent=$(awk -v level="$level" 'BEGIN { printf "%.1f%%", level * 100 }')
+        swayosd-client --custom-icon display-brightness-symbolic \
+          --custom-progress "$level" --custom-progress-text "$percent"
+      '';
+    })
     wifiManager
     adwaita-icon-theme
 
@@ -126,6 +138,26 @@
       scaling = "fill";
     };
   };
+
+  services.swayosd = {
+    enable = true;
+    topMargin = 0.85;
+    stylePath = pkgs.writeText "swayosd.css" ''
+      @import url("${pkgs.swayosd}/etc/xdg/swayosd/style.css");
+      window#osd { background: #1e1e2e; }
+      window#osd image, window#osd label { color: #cdd6f4; }
+      window#osd trough { background: #45475a; }
+      window#osd progress { min-width: 2px; background: #89b4fa; }
+    '';
+  };
+
+  xdg.configFile."swayosd/config.toml".text = ''
+    [server]
+    max_volume = 100
+    show_percentage = true
+
+    [client]
+  '';
 
   services.mako = {
     enable = true;
