@@ -105,6 +105,7 @@ in
     gnumake
     meson
     clang-tools
+    verilator
 
     zig
     zls
